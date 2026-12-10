@@ -158,13 +158,18 @@ renders the kill badges and title as a transparent overlay (preview mode uses FF
 for speed). Encoding uses AMD AMF (`h264_amf`) when a real test encode succeeds, otherwise libx264.
 Design notes and measurements: `docs/effects_v2_design.md`.
 
-**Audio.** Game, microphone and Discord tracks are detected from Medal's stream titles and can be
-toggled; Medal's "All Audio" mix (which contains your voice) is only used for clips that have no
-separate game track. Game audio is boosted around kills
-(gunshots and headshot sounds stay clear), the music ducks under it, and the result is normalised
-to −14 LUFS with a true-peak limiter. AAC encoding can push peaks up by 1–2 dB, so the encoded file
-is measured and, if it peaks above −1 dBTP, only the audio is re-encoded slightly quieter (the
-sidecar records this as `post_encode_trim_db`).
+**Audio.** Game, Discord, microphone, music and sound effects each have their own switch and
+volume (0–200%). Each Medal stream is identified by its name tag (`RainbowSix`, `Discord`,
+`Microphone`), never by position; Medal's combined "All Audio" stream is only used when you
+enable "Combined-only recordings" for clips without separate tracks. Game audio follows the
+speed ramps so gunshots stay on their frames; Discord and microphone always play at their
+original speed and pitch: a phrase that cannot fit between two cuts is left out rather than
+cut in half or sped up. Music ducks under conversations and, optionally, around kills; the mix
+is normalised to −14 LUFS with a true-peak limiter. AAC encoding can push peaks up by 1–2 dB, so
+the encoded file is measured and, if it peaks above −1 dBTP, only the audio is re-encoded slightly
+quieter (the sidecar records this as `post_encode_trim_db`). "Audio preview / solo" (under the
+audio switches) plays 8 seconds of one recording, or the planned montage, through the same mixer
+as the final render. Details and measurements: `docs/audio_engine.md`.
 
 **Validation.** Every output is probed: resolution, FPS, duration, codecs, loudness, true peak,
 and a full decode to catch corrupt frames. If the AMD encoder fails mid-render the encode is

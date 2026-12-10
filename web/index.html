@@ -76,10 +76,28 @@
 
     <h2>6 · Audio tracks</h2>
     <div class="chips toggles" id="audio">
-      <label><input type="checkbox" data-a="game" checked> Game</label>
-      <label><input type="checkbox" data-a="mic"> Microphone</label>
-      <label><input type="checkbox" data-a="discord"> Discord</label>
+      <label><input type="checkbox" data-a="game" checked> Game <input aria-label="Game volume" data-volume="game" type="range" min="0" max="2" step="0.05" value="1"><output>100%</output></label>
+      <label><input type="checkbox" data-a="mic"> Microphone <input aria-label="Microphone volume" data-volume="mic" type="range" min="0" max="2" step="0.05" value="1"><output>100%</output></label>
+      <label><input type="checkbox" data-a="discord"> Discord <input aria-label="Discord volume" data-volume="discord" type="range" min="0" max="2" step="0.05" value="1"><output>100%</output></label>
+      <label><input type="checkbox" data-a="music" checked> Music <input aria-label="Music volume" data-volume="music" type="range" min="0" max="2" step="0.05" value="1"><output>100%</output></label>
+      <label><input type="checkbox" data-a="sfx"> Sound effects <input aria-label="Sound effects volume" data-volume="sfx" type="range" min="0" max="2" step="0.05" value="1"><output>100%</output></label>
+      <label><input type="checkbox" data-a="combined"> Combined-only recordings <input aria-label="Combined recording volume" data-volume="combined" type="range" min="0" max="2" step="0.05" value="1"><output>100%</output></label>
     </div>
+    <p class="muted small">Combined audio includes voices and is used only when no identified individual tracks exist. Sound effects are optional generated impacts.</p>
+    <label class="check"><input type="checkbox" id="duckVoice" checked> Duck music during conversations</label>
+    <label class="check"><input type="checkbox" id="duckShots" checked> Duck music around kills</label>
+    <details id="audioPreviewPanel"><summary>Audio preview / solo</summary>
+      <label>Recording <select id="audioSource" aria-label="Audio preview recording"></select></label>
+      <div id="audioAvailable" class="muted small"></div>
+      <label>Source start (seconds) <input id="audioStart" type="number" min="0" step="0.1" value="0"></label>
+      <label>Playback test <select id="audioSpeed"><option value="normal">Normal</option><option value="slow">Slow gameplay (0.5×)</option><option value="fast">Fast gameplay (2×)</option><option value="velocity">Velocity changes</option></select></label>
+      <label>Listen to <select id="audioSolo"><option value="mix">Combined mix</option><option value="game">Game only</option><option value="discord">Discord only</option><option value="mic">Microphone only</option><option value="music">Music only</option><option value="sfx">Sound effects only</option><option value="combined">Combined recording only</option></select></label>
+      <button class="ghost" id="audioPreviewBtn">Preview 8 seconds</button>
+      <button class="ghost" id="audioMontageBtn">Preview montage audio</button>
+      <p class="muted small">Voice stays at 1×. Phrases that cannot fit cleanly between cuts are omitted. Source solos force that track on and use its volume; montage preview uses the current plan and all switches.</p>
+      <audio id="audioPlayer" controls class="hidden"></audio><div id="audioPreviewStatus" class="muted small" role="status"></div>
+      <a href="/audio-tests" target="_blank">Local audio verification videos</a>
+    </details>
 
     <div class="actions">
       <button class="ghost" id="planBtn">Show shot plan</button>
@@ -172,6 +190,7 @@
   </section>
 </main>
 <script src="/app.js"></script>
+<script src="/audio.js"></script>
 <script src="/lab.js"></script>
 </body>
 </html>

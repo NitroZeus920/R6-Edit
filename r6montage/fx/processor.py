@@ -380,7 +380,7 @@ def _decode_audio(path: str, audio_index: int, start: float, duration: float) ->
     return np.frombuffer(proc.stdout, dtype=np.float32).reshape(-1, 2)
 
 
-def render_audio(plan: SegmentPlan, video_path: str, audio_inputs: list[dict], slowmo_audio: str) -> np.ndarray:
+def _retime_game(plan: SegmentPlan, video_path: str, audio_inputs: list[dict], slowmo_audio: str) -> np.ndarray:
     """Game audio retimed with exactly the same time map as the picture (varispeed: slow motion
     lowers the pitch like tape, which also keeps every gunshot on its frame)."""
     n_out = int(round(plan.frames / plan.fps * AUDIO_SR))
@@ -438,6 +438,48 @@ def render_audio(plan: SegmentPlan, video_path: str, audio_inputs: list[dict], s
     return out
 
 
+AUDIO_ROLES = ('game', 'discord', 'mic', 'combined')
+
+
+def render_audio_buses(plan, video_path, audio_inputs, slowmo_audio, bounds=None):
+    from ..voice import natural_voice
+    n = round(plan.frames / plan.fps * AUDIO_SR)
+    buses = {role: np.zeros((n,2),np.float32) for role in AUDIO_ROLES}
+    game = [i for i in audio_inputs if i.get('role','game') == 'game']
+    buses['game'] = _retime_game(plan,video_path,game,slowmo_audio)
+    bounds = bounds or (0, n/AUDIO_SR)
+    start = max(0.,float(plan.tm.source_time(bounds[0]))-.3)
+    end = float(plan.tm.source_time(bounds[1]))+.3
+    reports = {}
+    for inp in audio_inputs:
+        role = inp.get('role','game')
+        if role not in ('mic','discord','combined'):
+            continue
+        raw = _decode_audio(video_path,inp['audio_index'],start,end-start)
+        if role == 'combined':
+            # Explicit fallback: preserve the inseparable recording at 1x. It cannot provide
+            # isolated voices AND gunshot sync under velocity; the UI warns about this limit.
+            a,b = round(bounds[0]*AUDIO_SR),min(n,round(bounds[1]*AUDIO_SR))
+            offset = max(0,round((float(plan.tm.source_time(bounds[0]))-start)*AUDIO_SR))
+            count = min(b-a,len(raw)-offset)
+            if count > 0:
+                chunk = raw[offset:offset+count].copy()
+                fade = min(round(.02*AUDIO_SR),count//2)
+                chunk[:fade] *= np.linspace(0,1,fade)[:,None]
+                chunk[-fade:] *= np.linspace(1,0,fade)[:,None]
+                buses[role][a:a+count] = chunk
+            reports[role] = [{'status':'combined_1x','speed':1.,'warning':'Inseparable audio; velocity gunshot sync unavailable.'}]
+        else:
+            buses[role], reports[role] = natural_voice(raw,start,plan.tm,n,bounds)
+        buses[role] *= 10**(inp.get('gain_db',0)/20)
+    return buses, reports
+
+
+def render_audio(plan, video_path, audio_inputs, slowmo_audio):
+    buses, _ = render_audio_buses(plan,video_path,audio_inputs,slowmo_audio)
+    return sum(buses.values())
+
+
 # ----------------------------------------------------------------------------- segment render
 
 def encoder_cmd(out_file: Path, *, src_w: int, src_h: int, fps: int, out_w: int, out_h: int, vertical_mode: str,
@@ -458,7 +500,7 @@ def encoder_cmd(out_file: Path, *, src_w: int, src_h: int, fps: int, out_w: int,
 
 def render_segment(seg, plan: SegmentPlan, *, preset: dict, src_w: int, src_h: int, out_w: int, out_h: int,
                    vertical_mode: str, encoder: str, quality: str, audio_inputs: list[dict], video_out: Path,
-                   audio_out: Path | None, work: Path, cancel=None, on_frame=None) -> dict:
+                   audio_out: Path | None, work: Path, cancel=None, on_frame=None, separate_audio=False) -> dict:
     import soundfile as sf
 
     t0 = time.time()
@@ -491,8 +533,14 @@ def render_segment(seg, plan: SegmentPlan, *, preset: dict, src_w: int, src_h: i
     finally:
         src.close()
     if audio_out is not None:
-        audio = render_audio(plan, seg.video_path, audio_inputs, preset["audio"].get("slowmo_audio", "varispeed"))
+        buses, reports = render_audio_buses(plan, seg.video_path, audio_inputs,
+                    preset['audio'].get('slowmo_audio','varispeed'),
+                    bounds=(seg.head/plan.fps,(seg.frames-seg.tail)/plan.fps))
+        audio = np.concatenate([buses[r] for r in AUDIO_ROLES],axis=1) if separate_audio else sum(buses.values())
         sf.write(str(audio_out), audio, AUDIO_SR, subtype="FLOAT")
+        if separate_audio:
+            import json
+            audio_out.with_suffix('.routing.json').write_text(json.dumps({'inputs':audio_inputs,'voices':reports},indent=2),encoding='utf-8')
     secs = time.time() - t0
     return {"frames": plan.frames, "seconds": round(secs, 2), "fps": round(plan.frames / max(secs, 1e-6), 1),
             "avg_samples": round(samples_used / max(plan.frames, 1), 2)}

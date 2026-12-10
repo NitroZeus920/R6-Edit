@@ -12,6 +12,7 @@ function loadInterface() {
       value: '', checked: false, disabled: false, dataset: {}, style: {},
       classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
       querySelectorAll() { return []; },
+      addEventListener() {},
     });
     return nodes.get(id);
   };
@@ -34,6 +35,7 @@ function loadInterface() {
   vm.runInContext(fs.readFileSync(path.join(web, 'app.js'), 'utf8'), context);
   const montageRender = context.startRender;
   vm.runInContext(fs.readFileSync(path.join(web, 'lab.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(web, 'audio.js'), 'utf8'), context);
   node('music').value = 'local-test-song.wav';
   node('duration').value = '10';
   node('fps').value = '30';
@@ -41,6 +43,19 @@ function loadInterface() {
   node('min_kills').value = '1';
   return { context, montageRender, node, requests };
 }
+
+test('audio switches and linear gains reach the render request independently', async () => {
+  const ui=loadInterface();
+  ui.node('audio').querySelectorAll=(selector)=>selector.includes('data-volume')?
+    [{dataset:{volume:'game'},value:'0.4'},{dataset:{volume:'discord'},value:'0'}]:
+    [{dataset:{a:'game'},checked:true},{dataset:{a:'discord'},checked:false},{dataset:{a:'music'},checked:false}];
+  ui.node('duckVoice').checked=true;ui.node('duckShots').checked=false;
+  await ui.node('finalBtn').onclick();
+  const body=JSON.parse(ui.requests.find(r=>r.url==='/api/render').options.body);
+  assert.deepEqual(body.audio,{game:true,discord:false,music:false});
+  assert.deepEqual(body.audio_volumes,{game:.4,discord:0});
+  assert.equal(body.duck_voice,true);assert.equal(body.duck_gunshots,false);
+});
 
 test('Effect Lab does not replace montage helpers in the global scope', () => {
   const ui = loadInterface();

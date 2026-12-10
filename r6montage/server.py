@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import history, lab, library, medal, music, render, tools
+from . import history, lab, library, medal, music, render, tools, media, audio_preview
 from .config import WEB_DIR, cache_dir, list_presets, load_preset, load_settings, resolve_dir
 
 SETTINGS = load_settings()
@@ -163,7 +163,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_file(WEB_DIR / "index.html", "text/html; charset=utf-8")
             if path == '/samples':
                 return self._send_file(WEB_DIR / 'samples.html', 'text/html; charset=utf-8')
-            if path in ("/app.js", "/lab.js", "/style.css", '/samples.js'):
+            if path == '/audio-tests':
+                return self._send_file(WEB_DIR/'audio-tests.html','text/html; charset=utf-8')
+            if path in ("/app.js", "/lab.js", "/audio.js", "/style.css", '/samples.js','/audio-tests.js'):
                 return self._send_file(WEB_DIR / path.lstrip("/"))
             if path == "/api/state":
                 presets = {k: {"name": v["name"], "description": v["description"], "custom": v.get("custom", False),
@@ -190,6 +192,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "result": job.get("result"), "mode": job["options"].mode})
             if path == "/api/lab/schema":
                 return self._send_json(lab.schema())
+            if path == '/api/audio/sources':
+                return self._send_json([{'id':s.clip_id,'name':Path(s.video_path).name,'duration':s.duration_s,
+                                         'highlight':s.time_s} for s in audio_preview.sources(_kills())])
             if path == "/api/lab/shots":
                 q = parse_qs(urlparse(self.path).query)
                 base = (q.get("preset") or ["aggressive_velocity"])[0]
@@ -223,6 +228,13 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             body = self._read_json()
+            if path == '/api/audio/info':
+                src = audio_preview.source_for(_kills(),body['clip_id'])
+                return self._send_json(media.audio_status(media.probe_clip(src.video_path)))
+            if path == '/api/audio/preview':
+                return self._send_json(audio_preview.create(_kills(),body,SETTINGS))
+            if path == '/api/audio/montage':
+                return self._send_json(audio_preview.montage(body,SETTINGS))
             if path == "/api/sync":
                 return self._send_json(_library(force=True))
             if path == "/api/music/browse":
@@ -293,6 +305,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(open_browser: bool = True):
+    print(f"Loaded local pipeline {render.PIPELINE_VERSION}: {Path(__file__).resolve()}", flush=True)
     host, port = SETTINGS.get("server_host", "127.0.0.1"), int(SETTINGS.get("server_port", 8765))
     threading.Thread(target=_worker, daemon=True).start()
     threading.Thread(target=_doctor, daemon=True).start()   # warm up while the browser opens

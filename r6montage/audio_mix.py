@@ -187,3 +187,78 @@ def read_wav(path: Path) -> np.ndarray:
     if sr != SR:
         raise ValueError(f"{path.name}: expected {SR} Hz, got {sr}")
     return data if data.shape[1] == 2 else np.repeat(data[:, :1], 2, axis=1)
+
+
+def impact_sfx(n, times):
+    """Optional quiet synthesized impacts; no external assets or runtime services."""
+    out = np.zeros((n,2),np.float64)
+    rng = np.random.default_rng(42)
+    t = np.arange(round(.09*SR))/SR
+    x = (.7*np.sin(2*np.pi*90*t) + .1*rng.standard_normal(len(t))) * np.exp(-t*55)
+    x *= np.minimum(t/.003,1)
+    for event in times:
+        a = round(event*SR)
+        k = min(len(x),n-a)
+        if a >= 0 and k > 0:
+            out[a:a+k] += x[:k,None]
+    return out
+
+
+def mix_tracks(buses, music, kill_times, cfg, enabled, volumes=None, *,
+               duck_voice=True, duck_gunshots=True, music_fade_out_s=1.2):
+    """Shared preview/export mixer. Linear user gains follow bus levelling.
+
+    Mastering attenuates excess loudness but never restores a user-reduced volume.
+    Speech and game remain separate until music ducking is calculated.
+    """
+    volumes = volumes or {}
+    n = len(music)
+    zero = np.zeros((n,2),np.float64)
+    signals, stats = {}, {'tracks':{}}
+    targets = {'music':REFERENCE_LUFS+cfg.get('music_gain_db',0),
+               'game':REFERENCE_LUFS+cfg.get('game_gain_db',-5),
+               'discord':REFERENCE_LUFS+cfg.get('discord_gain_db',-2),
+               'mic':REFERENCE_LUFS+cfg.get('mic_gain_db',-2),
+               'combined':REFERENCE_LUFS-3,'sfx':-28}
+    sources = {**buses, 'music':music, 'sfx':impact_sfx(n,kill_times) if enabled.get('sfx',False) else zero}
+    for role, target in targets.items():
+        on = enabled.get(role,role=='music') and volumes.get(role,1) > 0
+        data = np.array(sources.get(role,zero),dtype=np.float64,copy=True) if on else zero.copy()
+        data = data[:n] if len(data)>=n else np.pad(data,((0,n-len(data)),(0,0)))
+        level = lufs(data)
+        # Bound makeup gain: don't turn digital noise into a conversation.
+        if level > -60:
+            data *= db(min(target-level,18))
+        data *= volumes.get(role,1)
+        signals[role] = data
+        stats['tracks'][role] = {'enabled':bool(on),'volume':volumes.get(role,1),'input_lufs':round(level,2)}
+    game = signals['game']
+    game *= (1+(db(cfg.get('kill_boost_db',3))-1)*envelope(kill_times,n))[:,None]
+    song = signals['music']
+    fi, fo = min(round(.03*SR),n), min(round(music_fade_out_s*SR),n)
+    song[:fi] *= np.linspace(0,1,fi)[:,None]
+    if fo:
+        song[-fo:] *= np.linspace(1,0,fo)[:,None]**1.5
+    voices = signals['discord']+signals['mic']+signals['combined']
+    if duck_voice and n:
+        from scipy.ndimage import uniform_filter1d, maximum_filter1d
+        # Stereo power avoids cancellation of antiphase channels.
+        rms = np.sqrt(uniform_filter1d(np.mean(voices**2,axis=1),size=round(.04*SR))+1e-12)
+        activity = np.clip((20*np.log10(rms)+43)/14,0,1)
+        activity = maximum_filter1d(activity,size=round(.08*SR))
+        song *= smooth_gain(db(-cfg.get('voice_duck_db',9))**activity,release_s=.35)[:,None]
+    if duck_gunshots and np.any(game):
+        song *= smooth_gain(db(-cfg.get('duck_db',6))**envelope(kill_times,n,hold=.12,release=.2))[:,None]
+    out = sum(signals.values())
+    target, ceiling = cfg.get('target_lufs',-14),cfg.get('true_peak_db',-1)-.8
+    level = lufs(out)
+    if level > target:
+        out *= db(target-level)
+    out = limiter(out,ceiling-.4)
+    peak = true_peak_db(out)
+    if peak > ceiling:
+        out *= db(ceiling-peak)
+    stats.update({'lufs':round(lufs(out),2),'true_peak_db':round(true_peak_db(out),2),
+                  'voice_ducking':bool(duck_voice),'gunshot_ducking':bool(duck_gunshots),
+                  'master_makeup_db':0})
+    return out.astype(np.float32),stats

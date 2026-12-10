@@ -199,12 +199,15 @@ function options(mode) {
   const effects = {};
   for (const b of $("effects").querySelectorAll("input")) effects[b.dataset.fx] = b.checked;
   const audio = {};
-  for (const b of $("audio").querySelectorAll("input")) audio[b.dataset.a] = b.checked;
+  for (const b of $("audio").querySelectorAll("input[data-a]")) audio[b.dataset.a] = b.checked;
+  const audio_volumes = {};
+  for (const b of $('audio').querySelectorAll('input[data-volume]')) audio_volumes[b.dataset.volume] = +b.value;
   return {
     music_path: $("music").value, preset, duration: +$("duration").value, orientation,
     resolution: $("resolution").value, fps: +$("fps").value, min_kills: +$("min_kills").value,
     date_from: $("date_from").value || null, date_to: $("date_to").value || null,
-    operators: checked("operators"), maps: checked("maps"), effects, audio, mode,
+    operators: checked("operators"), maps: checked("maps"), effects, audio, audio_volumes, mode,
+    duck_voice: $('duckVoice').checked, duck_gunshots: $('duckShots').checked,
     avoid_used: $("avoid_used").checked, title: $("title").value.trim(), vertical_mode: $("vertical_mode").value,
     seed: +$('seed').value, intensity: +$('intensity').value,
     music_start: $('musicSection').value === '' ? null : +$('musicSection').value,

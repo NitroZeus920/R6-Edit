@@ -20,7 +20,7 @@ from . import audio_mix, effects, history, library, media, medal, music, overlay
 from .config import cache_dir, deep_merge, load_preset, load_settings, resolve_dir
 from .timeline import Timeline, build_timeline
 
-PIPELINE_VERSION = 7
+PIPELINE_VERSION = 8
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440)}
 EFFECT_KEYS = ["speed_ramp", "shake", "zoom", "flash", "motion_blur", "freeze", "rotation", "chromatic", "bloom",
                "beat_pulse", "transitions", "color_grade", "beat_sync", "overlays", "letterbox", "grain"]
@@ -53,6 +53,9 @@ class RenderOptions:
     encoder: str | None = None              # auto | amf | cpu (None = settings)
     seed: int = 0
     intensity: float = 1.0
+    audio_volumes: dict[str, float] = field(default_factory=dict)  # linear gain, 0..2
+    duck_voice: bool = True
+    duck_gunshots: bool = True
 
     @classmethod
     def from_dict(cls, d: dict) -> "RenderOptions":
@@ -62,6 +65,10 @@ class RenderOptions:
         intensity = known.get('intensity', 1.)
         if not isinstance(intensity, (float, int)) or not np.isfinite(intensity) or not 0 <= intensity <= 1.5:
             raise ValueError('Effect intensity must be between 0 and 1.5.')
+        volumes = known.get('audio_volumes', {})
+        if not isinstance(volumes, dict) or any(k not in ('game','discord','mic','music','sfx','combined') or
+                not isinstance(v, (int,float)) or not np.isfinite(v) or not 0 <= v <= 2 for k,v in volumes.items()):
+            raise ValueError('Audio volumes must be finite numbers between 0 and 2.')
         return cls(**known)
 
 
@@ -168,6 +175,13 @@ def plan(opts: RenderOptions, progress: Progress | None = None, settings: dict |
     annotate_music(tl, analysis)
     for msg in analysis.get('warnings', []):
         tl.warnings.append(msg)
+    for path in dict.fromkeys(s.video_path for s in tl.segments):
+        status = media.audio_status(media.probe_clip(path))
+        missing = [r for r in ('game','discord','mic') if opts.audio.get(r) and r not in status['available']]
+        if missing:
+            tl.warnings.append(f"{Path(path).name}: unavailable separate audio: {', '.join(missing)}; no combined fallback.")
+        if opts.audio.get('combined'):
+            tl.warnings.extend(status['warnings'])
     progress.set("plan", 1.0, f"{len(tl.segments)} shots, {tl.duration:.1f}s at {fps} fps, {w}x{h}")
     for wmsg in tl.warnings:
         progress.log("WARNING: " + wmsg)
@@ -179,18 +193,17 @@ def plan(opts: RenderOptions, progress: Progress | None = None, settings: dict |
 
 def _audio_inputs(probe: dict, opts: RenderOptions, cfg: dict) -> list[dict]:
     want = opts.audio or {}
-    gains = {"game": cfg.get("game_gain_db", -5), "mic": cfg.get("mic_gain_db", -3),
-             "discord": cfg.get("discord_gain_db", -6)}
     out = []
-    for role in ("game", "mic", "discord"):
+    for role in ("game", "mic", "discord", "combined"):
         if not want.get(role):
             continue
-        track = media.track_for(probe, role)
-        if track is None and role == "game":
-            track = media.track_for(probe, "mixed")  # one mixed track only: use it as game audio
+        # Combined and individual streams are mutually exclusive. Never silently substitute a mix.
+        if role == 'combined' and any(t['role'] in ('game','mic','discord') for t in probe['audio']):
+            continue
+        track = media.track_for(probe, 'mixed' if role == 'combined' else role)
         if track:
-            # Relative gains inside the gameplay bus; the bus is balanced against music later.
-            out.append({"audio_index": track["audio_index"], "gain_db": gains[role] - gains["game"]})
+            out.append({"audio_index": track["audio_index"], "stream_index":track['stream_index'],
+                        "role": role, "gain_db": 0})
     return out
 
 
@@ -277,9 +290,10 @@ def render_segment(seg, *, opts: RenderOptions, preset: dict, tl: Timeline, enco
                                  out_w=tl.width, out_h=tl.height, vertical_mode=opts.vertical_mode, encoder=encoder,
                                  quality="intermediate" if final_q else "preview", audio_inputs=audio_inputs,
                                  video_out=tmp_v, audio_out=tmp_a, work=work,
-                                 cancel=progress.cancel_event if progress else None)
+                                 cancel=progress.cancel_event if progress else None, separate_audio=True)
         tmp_v.replace(vid)
         tmp_a.replace(wav)
+        tmp_a.with_suffix('.routing.json').replace(wav.with_suffix('.routing.json'))
         return vid, wav
     moving = [p for p in seg.pieces if p.src_end > p.src_start] or seg.pieces
     s0 = max(min(p.src_start for p in moving) - 0.25, 0.0)
@@ -297,6 +311,14 @@ def render_segment(seg, *, opts: RenderOptions, preset: dict, tl: Timeline, enco
            "-r", str(tl.fps), "-an", str(tmp_v),
            "-map", "[aout]", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", str(tmp_a)]
     _run_ffmpeg(cmd, progress)
+    # Legacy picture effects retain their layout, but use the same independent audio engine.
+    from .fx import processor
+    p = processor.plan_segment(seg,preset['effects'],{**preset['speed'],'ease_s':0},fps=tl.fps,
+                               src_w=probe['width'],src_h=probe['height'],src_fps=probe.get('fps',30))
+    buses, report = processor.render_audio_buses(p,seg.video_path,audio_inputs,
+                preset['audio'].get('slowmo_audio','varispeed'),(seg.head/tl.fps,(seg.frames-seg.tail)/tl.fps))
+    import soundfile as sf
+    sf.write(str(tmp_a),np.concatenate([buses[r] for r in processor.AUDIO_ROLES],axis=1),audio_mix.SR,subtype='FLOAT')
     tmp_v.replace(vid)
     tmp_a.replace(wav)
     return vid, wav
@@ -340,6 +362,37 @@ def _music_samples(tl: Timeline) -> np.ndarray:
     if len(m) < n:
         m = np.pad(m, ((0, n - len(m)), (0, 0)))
     return m[:n]
+
+
+def mix_timeline(tl, opts, preset, results):
+    """Final mix and audio-only preview share this exact assembly path."""
+    import soundfile as sf
+    from .fx.processor import AUDIO_ROLES
+    n, sr = round(tl.duration*audio_mix.SR),audio_mix.SR
+    parts = {r:[] for r in AUDIO_ROLES}
+    routing = []
+    for seg in tl.segments:
+        wav = results[seg.index][1]
+        data,rate = sf.read(str(wav),dtype='float32',always_2d=True)
+        if rate != sr or data.shape[1] != 8:
+            raise ValueError('Stale audio cache: expected four independent stereo buses.')
+        for i,role in enumerate(AUDIO_ROLES):
+            parts[role].append({'data':data[:,i*2:i*2+2],'start':round(seg.start_frame/tl.fps*sr),
+                'fade_in':max(round(.012*sr),round(seg.head/tl.fps*sr)) if role=='game' else 0,
+                'fade_out':max(round(.018*sr),round(seg.tail/tl.fps*sr)) if role=='game' else 0})
+        meta = wav.with_suffix('.routing.json')
+        routing.append({'shot':seg.index,'tracks':media.audio_status(media.probe_clip(seg.video_path)),
+                        'routing':json.loads(meta.read_text(encoding='utf-8')) if meta.is_file() else {}})
+    buses = {r:audio_mix.place_segments(p,n) for r,p in parts.items()}
+    kills = [seg.start_frame/tl.fps+ev['t'] for seg in tl.segments for ev in seg.events]
+    # A source-clip preview may be requested before a song is chosen: treat that as music off.
+    want_music = opts.audio.get('music',True) and opts.audio_volumes.get('music',1)>0 and bool(tl.music.get('path'))
+    song = _music_samples(tl) if want_music else np.zeros((n,2))
+    mixed, stats = audio_mix.mix_tracks(buses,song,kills,preset['audio'],opts.audio,opts.audio_volumes,
+                duck_voice=opts.duck_voice,duck_gunshots=opts.duck_gunshots,
+                music_fade_out_s=preset['audio'].get('fade_out_s',1.2))
+    stats['routing'] = routing
+    return mixed,stats
 
 
 def render(opts: RenderOptions, progress: Progress | None = None, settings: dict | None = None) -> dict:
@@ -394,16 +447,7 @@ def render(opts: RenderOptions, progress: Progress | None = None, settings: dict
     # 3. Audio.
     progress.set("audio", 0.1, "Mixing music and gameplay audio")
     sr = audio_mix.SR
-    n = int(round(tl.duration * sr))
-    parts = []
-    for seg in tl.segments:
-        data = audio_mix.read_wav(results[seg.index][1])
-        parts.append({"data": data, "start": int(round(seg.start_frame / tl.fps * sr)),
-                      "fade_in": int(round(seg.head / tl.fps * sr)), "fade_out": int(round(seg.tail / tl.fps * sr))})
-    game = audio_mix.place_segments(parts, n)
-    kill_times = [seg.start_frame / tl.fps + ev["t"] for seg in tl.segments for ev in seg.events]
-    mixed, audio_stats = audio_mix.mix(game, _music_samples(tl), kill_times, preset["audio"],
-                                      music_fade_out_s=preset['audio'].get('fade_out_s', 1.2))
+    mixed, audio_stats = mix_timeline(tl,opts,preset,results)
     out_dir = resolve_dir(settings, "output_dir")
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     name = f"{stamp}_{opts.preset}_{opts.orientation}_{'preview' if opts.mode == 'preview' else tl.height}"
