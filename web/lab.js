@@ -1,4 +1,6 @@
 "use strict";
+// Keep lab helpers private: app.js also defines names such as startRender.
+(() => {
 // Effect Lab: tune effects on one kill, see the timing curves live, render before/after previews with
 // the real engine and save the result as a custom preset. Uses $, el, api, store and state from app.js.
 
@@ -422,3 +424,4 @@ $("labGraph").onmousemove = (e) => drawGraph(e.offsetX);
 $("labGraph").onmouseleave = () => drawGraph();
 window.addEventListener("resize", () => drawGraph());
 wireCompare();
+})();
