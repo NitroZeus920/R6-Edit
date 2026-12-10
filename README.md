@@ -42,6 +42,24 @@ Python 3.11+, FFmpeg and Node 22+ yourself first and the script will just use th
 
 Medal is re-read on every start and with **Sync Medal**, so new clips are picked up automatically.
 
+### Effect Lab
+
+The **Effect Lab** tab tunes effects on a single kill before you commit to a whole montage:
+
+1. Pick a clip and kill (multikills can preview any of their kills) and a preset to start from.
+2. Set the situation: music energy at the kill, whether it lands on a drop, and a tempo for beat
+   pulses. Effects only fire on kills strong enough for them, so the same settings behave
+   differently on a single kill and on an ace on the drop.
+3. Switch effects on or off and adjust their size, timing, easing and activation thresholds. The
+   timing curves (speed, zoom, shake, roll, flash, bloom, colour split) update as you move a slider;
+   the line under the graph says which effects the kill fires.
+4. **Render preview** renders the shot twice with the same engine as final montages: once edited,
+   once untouched. Compare them with the wipe slider or side by side, step frame by frame, or play
+   at ½× or ¼×.
+5. **Save preset** stores your settings as `presets/user_<name>.json`. The preset appears (marked ★)
+   in the montage preset list and stays there for future montages. Built-in presets are never
+   modified; **Reset** discards unsaved Lab changes.
+
 ### Command line
 
 ```
