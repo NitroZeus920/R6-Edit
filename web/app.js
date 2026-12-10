@@ -20,7 +20,11 @@ async function api(path, body) {
   };
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+  if (!res.ok || data.error) {
+    const err = new Error(data.error || res.statusText);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -223,7 +227,15 @@ async function poll() {
   clearTimeout(pollTimer);
   if (!currentJob) return;
   let j;
-  try { j = await api("/api/jobs/" + currentJob); } catch { pollTimer = setTimeout(poll, 1500); return; }
+  try { j = await api("/api/jobs/" + currentJob); } catch (e) {
+    if (e.status === 404) {
+      // The app was restarted: this render no longer exists. Free the buttons instead of waiting forever.
+      currentJob = null; setBusy(false);
+      $("jobStage").textContent = "The app was restarted, so this render stopped. Start it again.";
+      return;
+    }
+    pollTimer = setTimeout(poll, 1500); return;   // temporary network hiccup: keep trying
+  }
   $("jobPct").textContent = Math.round(j.percent) + "%";
   $("barFill").style.width = j.percent + "%";
   $("jobStage").textContent = ({ queued: "Queued", running: j.message || j.stage, done: "Done", error: "Failed",

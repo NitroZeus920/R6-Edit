@@ -137,6 +137,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
+        if path.parent == WEB_DIR:
+            self.send_header("Cache-Control", "no-cache")   # always revalidate the app's own page/scripts
         self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
         with path.open("rb") as f:

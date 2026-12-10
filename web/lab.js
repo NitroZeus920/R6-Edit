@@ -298,7 +298,13 @@ async function startRender() {
 
 async function pollJob() {
   let j;
-  try { j = await api("/api/lab/jobs/" + L.job); } catch { return; }
+  try { j = await api("/api/lab/jobs/" + L.job); } catch (e) {
+    if (e.status === 404) {        // the app was restarted: this preview no longer exists
+      clearInterval(L.poll); L.job = null; $("labRender").disabled = false;
+      $("labStage").textContent = "The app was restarted, so this preview stopped. Render it again.";
+    }
+    return;
+  }
   $("labStage").textContent = j.status === "error" ? "Failed: " + j.error : j.message;
   $("labPct").textContent = Math.round(j.percent) + "%";
   $("labBar").style.width = j.percent + "%";
