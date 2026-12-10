@@ -57,6 +57,19 @@ async function init() {
   }
   $("duration").addEventListener("input", updateNotes);
   setOrientation(store.get("orientation", "horizontal"));
+  setEditingMode(store.get("editing_mode", "smart"));
+  for (const b of $("editingMode").querySelectorAll("button")) b.onclick = () => setEditingMode(b.dataset.v);
+  const seqInputs = { seqMaxSpeed: 4, seqMaxGap: 120, seqCuts: true, seqPrioritize: true, seqPreserve: true };
+  for (const [id, d] of Object.entries(seqInputs)) {
+    const input = $(id);
+    if (input.type === "range") input.value = store.get(id, d); else input.checked = store.get(id, d);
+    const show = () => {
+      store.set(id, input.type === "range" ? +input.value : input.checked);
+      $("seqSpeedValue").textContent = (+$("seqMaxSpeed").value).toFixed(1) + "×";
+      $("seqGapValue").textContent = $("seqMaxGap").value + " s";
+    };
+    input.addEventListener("input", show); show();
+  }
   for (const b of $("orientation").querySelectorAll("button")) b.onclick = () => setOrientation(b.dataset.v);
   updateNotes();
   loadLibrary(false);
@@ -161,6 +174,19 @@ function selectPreset(id) {
   if ($('music').value) analyzeMusic();
 }
 
+let editing = "smart";
+
+function setEditingMode(v) {
+  editing = v === "dynamic" ? "dynamic" : "smart";
+  store.set("editing_mode", editing);
+  v = editing;
+  for (const b of $("editingMode").querySelectorAll("button")) b.classList.toggle("on", b.dataset.v === v);
+  $("sequenceSettings").classList.toggle("hidden", v !== "smart");
+  $("editingHint").textContent = v === "smart"
+    ? "Multikill rounds stay whole and in order from one recording: kills at natural speed, waiting sped up."
+    : "Every kill is a separate highlight; clips switch quickly on the beat (the previous editor).";
+}
+
 function setOrientation(v) {
   orientation = v; store.set("orientation", v);
   for (const b of $("orientation").querySelectorAll("button")) b.classList.toggle("on", b.dataset.v === v);
@@ -207,6 +233,10 @@ function options(mode) {
     resolution: $("resolution").value, fps: +$("fps").value, min_kills: +$("min_kills").value,
     date_from: $("date_from").value || null, date_to: $("date_to").value || null,
     operators: checked("operators"), maps: checked("maps"), effects, audio, audio_volumes, mode,
+    editing_mode: editing,
+    sequence: { max_speed: +$("seqMaxSpeed").value, max_gap_s: +$("seqMaxGap").value,
+                allow_internal_cuts: $("seqCuts").checked, prioritize_multikills: $("seqPrioritize").checked,
+                preserve_full_sequences: $("seqPreserve").checked },
     duck_voice: $('duckVoice').checked, duck_gunshots: $('duckShots').checked,
     avoid_used: $("avoid_used").checked, title: $("title").value.trim(), vertical_mode: $("vertical_mode").value,
     seed: +$('seed').value, intensity: +$('intensity').value,
@@ -222,7 +252,8 @@ async function showPlan() {
     const p = await api("/api/plan", options("final"));
     const rows = p.shots.map((s) => el("tr", {},
       el("td", {}, fmt(s.start)), el("td", {}, fmt(s.impact)),
-      el("td", { class: "streak" + s.streak }, STREAK[s.streak] || s.streak),
+      el("td", { class: "streak" + s.streak }, (STREAK[s.streak] || s.streak) +
+        (s.sequence && s.sequence.parts > 1 ? ` (part ${s.sequence.part + 1}/${s.sequence.parts})` : "")),
       el("td", {}, String(s.headshots)), el("td", {}, s.operator || "?"), el("td", {}, s.map || "?"),
       el("td", {}, s.date), el("td", {}, s.transition)));
     view.innerHTML = "";
@@ -231,7 +262,9 @@ async function showPlan() {
       `${p.kills_available} kills matched the filters · ${p.fps} fps · seed ${p.structure?.seed ?? 0}` + (p.warnings.length ? " · ⚠ " + p.warnings.join(" ") : "")));
     const sequence = el('div', {class:'sequence', 'aria-label':'Automatic clip sequence'});
     for (const [i,s] of p.shots.entries()) sequence.append(el('div', {class:'sequence-card'},
-      el('b', {}, `${i+1} · ${STREAK[s.streak] || s.streak}`), el('span', {}, s.operator || 'Highlight'),
+      el('b', {}, `${i+1} · ${STREAK[s.streak] || s.streak}` + (s.kills > 1 ? ` · ${s.kills} kills` : '') +
+        (s.sequence && s.sequence.parts > 1 ? ` · part ${s.sequence.part + 1}/${s.sequence.parts}` : '')),
+      el('span', {}, s.operator || 'Highlight'),
       el('span', {}, `${fmt(s.start)}–${fmt(s.end)}`)));
     view.append(sequence);
     view.append(el("table", { class: "plan" },

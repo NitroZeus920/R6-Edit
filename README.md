@@ -42,6 +42,22 @@ Python 3.11+, FFmpeg and Node 22+ yourself first and the script will just use th
 
 Medal is re-read on every start and with **Sync Medal**, so new clips are picked up automatically.
 
+### Editing modes
+
+Under the preset you choose how rounds are edited (any preset works with either):
+
+- **Smart Sequence** (default): a 3K, 4K, clutch or Ace stays together, in order, from one
+  recording. Kills play at natural speed and land on the beat; the waiting between them is sped up
+  (up to 4×, adjustable) and slows back to normal before each kill; very long waits become a clean
+  cut inside the same recording. A chosen round is never cut short: the montage runs a little
+  longer instead, or the round is left out with a warning.
+- **Dynamic Montage**: the previous editor, unchanged. Every kill is its own fast highlight and
+  clips switch quickly on the beat.
+
+"Smart Sequence settings" holds the maximum speed, the maximum gap between related kills, and
+switches for internal cuts, preferring complete multikills and preserving full sequences.
+Details and measurements: `docs/smart_sequence.md`.
+
 ### Effect Lab
 
 The **Effect Lab** tab tunes effects on a single kill before you commit to a whole montage:
@@ -69,7 +85,8 @@ The **Effect Lab** tab tunes effects on a single kill before you commit to a who
 .venv\Scripts\python.exe -m r6montage.cli plan --music music\song.mp3 --preset cinematic --duration 60
 .venv\Scripts\python.exe -m r6montage.cli render --music music\song.mp3 --preset dark_phonk --duration 45 ^
     --vertical --min-kills 3 --title "SEASON 4" [--preview] [--resolution 1440p] [--fps 60] ^
-    [--operator Ash --map Bank --date-from 2026-10-01] [--disable shake --disable grain] [--mic] [--discord]
+    [--operator Ash --map Bank --date-from 2026-10-01] [--disable shake --disable grain] [--mic] [--discord] ^
+    [--editing smart|dynamic] [--max-speed 4] [--max-gap 120] [--no-internal-cuts]
 .venv\Scripts\python.exe -m r6montage.cli verify          # re-check kill timestamps against game audio
 .venv\Scripts\python.exe export_r6_clips.py --live -o r6_clips.json   # plain JSON export
 ```

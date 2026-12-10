@@ -80,3 +80,22 @@ for (const [button, mode] of [['finalBtn', 'final'], ['previewBtn', 'preview']])
     assert.equal(ui.requests.some((r) => r.url === '/api/lab/render'), false);
   });
 }
+
+test('Smart Sequence is the default editing mode and its settings reach the render request', async () => {
+  const ui = loadInterface();
+  ui.node('seqMaxSpeed').value = '3'; ui.node('seqMaxGap').value = '60';
+  ui.node('seqCuts').checked = false; ui.node('seqPrioritize').checked = true; ui.node('seqPreserve').checked = true;
+  await ui.node('finalBtn').onclick();
+  const body = JSON.parse(ui.requests.find((r) => r.url === '/api/render').options.body);
+  assert.equal(body.editing_mode, 'smart');
+  assert.deepEqual(body.sequence, { max_speed: 3, max_gap_s: 60, allow_internal_cuts: false,
+                                    prioritize_multikills: true, preserve_full_sequences: true });
+});
+
+test('Dynamic Montage can be selected instead', async () => {
+  const ui = loadInterface();
+  ui.context.setEditingMode('dynamic');
+  await ui.node('previewBtn').onclick();
+  const body = JSON.parse(ui.requests.find((r) => r.url === '/api/render').options.body);
+  assert.equal(body.editing_mode, 'dynamic');
+});

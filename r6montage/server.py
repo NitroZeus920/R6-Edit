@@ -257,6 +257,7 @@ class Handler(BaseHTTPRequestHandler):
                     "music": tl.music, "kills_available": res["kills_available"], 'structure': tl.structure,
                     "shots": [{"start": s.cut_in / tl.fps, "impact": s.impact_frame / tl.fps,
                                "end": s.cut_out / tl.fps, "transition": s.transition_in["type"],
+                               "kills": len(s.shot["kill_ids"]), "sequence": s.shot.get("sequence"),
                                **{k: s.shot[k] for k in ("streak", "headshots", "operator", "map", "date", "score")}}
                               for s in tl.segments]})
             if path == "/api/render":

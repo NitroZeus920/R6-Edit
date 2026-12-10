@@ -23,6 +23,8 @@ class Shot:
     play_id: str
     score: float = 0.0
     breakdown: dict = field(default_factory=dict)
+    kind: str = "shot"             # "sequence": one part of a Smart Sequence (see sequence.py)
+    seq: dict = field(default_factory=dict)
 
     @property
     def anchor(self) -> Kill:
@@ -58,6 +60,7 @@ class Shot:
                            for k in self.kills],
             "clip_duration": self.clip_duration,
             'approximate': any(k.source_for(self.clip_id).approximate for k in self.kills),
+            **({"sequence": dict(self.seq)} if self.kind == "sequence" else {}),
         }
 
 
@@ -186,6 +189,14 @@ def select_groups(kills: list[Kill], preset: dict, target_s: float, used: dict[s
             for s in lst:
                 candidates.append(Group([s], s.score))
 
+    return pick_groups(candidates, preset, target_s, seed,
+                       lambda g: sum(estimate_shot_seconds(s, preset) for s in g.shots))
+
+
+def pick_groups(candidates: list[Group], preset: dict, target_s: float, seed: int, estimate) -> list[Group]:
+    """Greedy pick by score with operator/map/round diversity penalties and no overlapping moments,
+    until the montage length (estimate(group) seconds each) is covered. Shared by both editing modes."""
+    cfg = preset["scoring"]
     chosen: list[Group] = []
     used_plays: set[str] = set()
     op_count: dict[str, int] = {}
@@ -225,5 +236,5 @@ def select_groups(kills: list[Kill], preset: dict, target_s: float, used: dict[s
             used_plays.add(s.play_id)
             op_count[s.operator] = op_count.get(s.operator, 0) + 1
             map_count[s.map] = map_count.get(s.map, 0) + 1
-            total += estimate_shot_seconds(s, preset)
+        total += estimate(g)
     return chosen

@@ -56,6 +56,9 @@ class RenderOptions:
     audio_volumes: dict[str, float] = field(default_factory=dict)  # linear gain, 0..2
     duck_voice: bool = True
     duck_gunshots: bool = True
+    editing_mode: str = "smart"             # smart (Smart Sequence) | dynamic (Dynamic Montage)
+    sequence: dict = field(default_factory=dict)   # Smart Sequence settings (sequence.DEFAULTS keys)
+    kill_ids: list[str] = field(default_factory=list)  # custom selection: only these kills (and their rounds)
 
     @classmethod
     def from_dict(cls, d: dict) -> "RenderOptions":
@@ -69,6 +72,12 @@ class RenderOptions:
         if not isinstance(volumes, dict) or any(k not in ('game','discord','mic','music','sfx','combined') or
                 not isinstance(v, (int,float)) or not np.isfinite(v) or not 0 <= v <= 2 for k,v in volumes.items()):
             raise ValueError('Audio volumes must be finite numbers between 0 and 2.')
+        from . import sequence
+        if known.get('editing_mode', 'smart') not in sequence.MODES:
+            raise ValueError('Editing mode must be "smart" or "dynamic".')
+        if not isinstance(known.get('sequence', {}), dict):
+            raise ValueError('Smart Sequence settings must be an object.')
+        sequence.config(known.get('sequence'))     # validates ranges
         return cls(**known)
 
 
@@ -164,14 +173,25 @@ def plan(opts: RenderOptions, progress: Progress | None = None, settings: dict |
     progress.set("plan", 0.2, "Scoring and selecting kills")
     pool = selection.filter_kills(kills, date_from=opts.date_from, date_to=opts.date_to,
                                   operators=opts.operators, maps=opts.maps, min_kills=opts.min_kills)
+    if opts.kill_ids:
+        # Custom selection: the chosen kills' whole rounds, so a sequence is never cut by the filter.
+        plays = {k.play_id for k in pool if k.kill_id in set(map(str, opts.kill_ids))}
+        pool = [k for k in pool if k.play_id in plays]
     if not pool:
         raise ValueError("No kills match the filters (date, operator, map, minimum kills).")
     used = history.recent_kill_ids(settings.get("history_recent_montages", 3), settings)
-    groups = selection.select_groups(pool, preset, opts.duration, used if opts.avoid_used else {},
-                                     avoid_used=opts.avoid_used, seed=opts.seed)
+    editing = None
+    if opts.editing_mode == "smart":
+        from . import sequence
+        editing = sequence.config(opts.sequence)
+        groups = sequence.select_sequences(pool, preset, opts.duration, editing, used if opts.avoid_used else {},
+                                           avoid_used=opts.avoid_used, seed=opts.seed)
+    else:
+        groups = selection.select_groups(pool, preset, opts.duration, used if opts.avoid_used else {},
+                                         avoid_used=opts.avoid_used, seed=opts.seed)
     w, h, fps = output_size(opts)
     tl = build_timeline(groups, analysis, preset, target_s=opts.duration, fps=fps, width=w, height=h,
-                        music_start=opts.music_start, seed=opts.seed)
+                        music_start=opts.music_start, seed=opts.seed, editing=editing)
     annotate_music(tl, analysis)
     for msg in analysis.get('warnings', []):
         tl.warnings.append(msg)

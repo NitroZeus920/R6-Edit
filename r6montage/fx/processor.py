@@ -48,6 +48,7 @@ class SegmentPlan:
     max_samples: int = 1
     slowmo_mode: str = "nearest"
     blur_mode: str = "flow"   # flow: smear along measured pixel motion; frames: average real frames
+    fast_duck: bool = False   # Smart Sequence: quieter game audio during sped-up downtime
 
     def frame_times(self) -> np.ndarray:
         return np.arange(self.frames) / self.fps
@@ -71,8 +72,14 @@ def plan_segment(seg, effects: dict, speed: dict, *, fps: int, src_w: int, src_h
     kill_times = seg.shot.get("kill_times") or []
     s_imp = kill_times[-1] if kill_times else seg.pieces[0].src_start
     ramp_on = effects.get("speed_ramp", {}).get("enabled", True) and speed.get("enabled", True)
+    sequence = bool(seg.shot.get("sequence"))
+    ease_s = speed.get("ease_s", 0.22)
+    if sequence:
+        # Smart Sequence downtime ramps belong to the editing mode, not to the visual preset:
+        # always eased, a little longer than a kill ramp so 1x -> 4x -> 1x reads as one motion.
+        ramp_on, ease_s = True, max(ease_s, 0.35)
     tm = timemap_mod.build(seg.pieces, fps=fps, clip_duration=seg.clip_duration, t_impact=t_imp, s_impact=s_imp,
-                           ease=speed.get("ease", "sine"), ease_s=speed.get("ease_s", 0.22), smooth=ramp_on,
+                           ease=speed.get("ease", "sine"), ease_s=ease_s, smooth=ramp_on,
                            src_fps=src_fps)
     # Explicit freezes at the kill (not the holds used to pad missing footage).
     # Padding holds (missing footage) are never styled; only freezes the preset asked for.
@@ -108,7 +115,8 @@ def plan_segment(seg, effects: dict, speed: dict, *, fps: int, src_w: int, src_h
     shutter = (mb.get("shutter_deg", 180) / 360.0) if mb.get("enabled") else 0.0
     return SegmentPlan(tm=tm, director=director, frames=frames, fps=fps, src_fps=src_fps, s0=s0, span=span,
                        freezes=freezes, shutter=shutter, max_samples=int(mb.get("max_samples", 8)),
-                       slowmo_mode=speed.get("slowmo_mode", "nearest"), blur_mode=mb.get("mode", "flow"))
+                       slowmo_mode=speed.get("slowmo_mode", "nearest"), blur_mode=mb.get("mode", "flow"),
+                       fast_duck=sequence)
 
 
 # ----------------------------------------------------------------------------- source frames
@@ -402,6 +410,10 @@ def _retime_game(plan: SegmentPlan, video_path: str, audio_inputs: list[dict], s
         out[:, c] = np.interp(src, idx, mix[:, c], left=0, right=0)
     # Freezes: fade to silence and back (a held sample would be a DC click).
     gate = np.clip((speed - 0.02) / 0.08, 0, 1)
+    if getattr(plan, "fast_duck", False):
+        # Sped-up downtime: varispeed raises the pitch (2x = one octave). Keep it as texture,
+        # -10 dB at 3x and faster, so it never sounds like chipmunks; kills stay at full level.
+        gate = gate * np.interp(speed, [1.6, 3.0], [1.0, 0.316])
     from scipy.ndimage import uniform_filter1d
     gate = uniform_filter1d(gate, size=int(0.03 * AUDIO_SR))
     out *= gate[:, None].astype(np.float32)

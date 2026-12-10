@@ -40,6 +40,11 @@ def _add_render_args(p: argparse.ArgumentParser):
     p.add_argument("--preview", action="store_true")
     p.add_argument("--allow-reuse", action="store_true", help="do not avoid kills used in recent montages")
     p.add_argument("--encoder", choices=["auto", "amf", "cpu"])
+    p.add_argument("--editing", choices=["smart", "dynamic"], default="smart",
+                   help="smart: keep multikill rounds whole (default); dynamic: kills as separate highlights")
+    p.add_argument("--max-speed", type=float, help="Smart Sequence: fastest downtime speed (1-8, default 4)")
+    p.add_argument("--max-gap", type=float, help="Smart Sequence: max seconds between related kills (default 120)")
+    p.add_argument("--no-internal-cuts", action="store_true", help="Smart Sequence: speed up all downtime, never cut")
 
 
 def _options(a) -> "RenderOptions":
@@ -51,7 +56,9 @@ def _options(a) -> "RenderOptions":
         effects={k: False for k in a.disable},
         audio={"game": not a.no_game_audio, "mic": a.mic, "discord": a.discord},
         mode="preview" if a.preview else "final", avoid_used=not a.allow_reuse, title=a.title, encoder=a.encoder,
-        seed=a.seed, intensity=a.intensity, music_start=a.music_start,
+        seed=a.seed, intensity=a.intensity, music_start=a.music_start, editing_mode=a.editing,
+        sequence={k: v for k, v in (("max_speed", a.max_speed), ("max_gap_s", a.max_gap),
+                                    ("allow_internal_cuts", False if a.no_internal_cuts else None)) if v is not None},
     )
 
 

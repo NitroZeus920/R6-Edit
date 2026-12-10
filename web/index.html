@@ -33,6 +33,22 @@
     <details><summary>Previous styles</summary><div id="legacyPresets" class="presets"></div></details>
     <label>Effect intensity <span id="intensityValue">100%</span>
       <input id="intensity" type="range" min="0" max="1.5" step="0.05" value="1"></label>
+    <label>Editing mode
+      <div class="seg" id="editingMode">
+        <button data-v="smart" class="on" title="Keeps a 3K, 4K or Ace together from one recording; downtime is sped up">Smart Sequence</button>
+        <button data-v="dynamic" title="The previous editor: every kill is its own fast highlight">Dynamic Montage</button>
+      </div>
+    </label>
+    <p class="muted small" id="editingHint"></p>
+    <details id="sequenceSettings"><summary>Smart Sequence settings</summary>
+      <label>Max downtime speed <span id="seqSpeedValue">4.0×</span>
+        <input id="seqMaxSpeed" type="range" min="1" max="8" step="0.5" value="4"></label>
+      <label>Max gap between related kills <span id="seqGapValue">120 s</span>
+        <input id="seqMaxGap" type="range" min="10" max="240" step="5" value="120"></label>
+      <label class="check"><input type="checkbox" id="seqCuts" checked> Allow clean internal cuts on long waits</label>
+      <label class="check"><input type="checkbox" id="seqPrioritize" checked> Prioritize complete 3K / 4K / Ace sequences</label>
+      <label class="check"><input type="checkbox" id="seqPreserve" checked> Preserve full sequences (never drop a kill; may run slightly longer)</label>
+    </details>
 
     <h2>3 · Format</h2>
     <div class="grid2">

@@ -137,16 +137,35 @@ def music_window(analysis: dict, target_s: float, lead_s: float, start: float | 
 
 # ----------------------------------------------------------------------------- layout
 
+NATURAL = {"pre": 1.0, "ru": 1.0, "R": 0.0, "ss": 1.0, "sp": 0.0, "so": 0.0, "post": 1.0, "f": 0.0}
+
+
 class _Layout:
-    def __init__(self, analysis: dict, preset: dict, fps: int, start: float, end: float, beat_sync: bool):
+    def __init__(self, analysis: dict, preset: dict, fps: int, start: float, end: float, beat_sync: bool,
+                 seq: dict | None = None):
         self.a, self.p, self.fps = analysis, preset, fps
-        self.start, self.D = start, end - start
+        self.start = start
         self.beat_sync = beat_sync
+        self.seq = seq                       # Smart Sequence settings (None in Dynamic Montage)
+        self._window(end)
+        self.reserved_drop: float | None = None
+
+    def _window(self, end: float) -> None:
+        start, analysis = self.start, self.a
+        self.D = end - start
         rel = lambda xs: [x - start for x in xs if start - 1e-6 <= x <= end + 1e-6]
         self.beats = rel(analysis["beats"])
         self.downbeats = rel(analysis["downbeats"])
         self.drops = [d["time"] - start for d in analysis["drops"] if start + 0.5 < d["time"] < end - 0.5]
-        self.reserved_drop: float | None = None
+
+    def extend(self, extra_s: float) -> float:
+        """Make the music window longer (when the song has music left). Returns the seconds added."""
+        end = min(self.start + self.D + extra_s, self.a["duration"] - 0.25)
+        added = end - (self.start + self.D)
+        if added > 0.05:
+            self._window(end)
+            return added
+        return 0.0
 
     def frame(self, t: float) -> int:
         return int(round(t * self.fps))
@@ -183,6 +202,8 @@ class _Layout:
         return cfg
 
     def desired(self, shot: Shot, t: float | None = None) -> tuple[float, float, dict]:
+        if shot.kind == "sequence":
+            return self._seq_desired(shot, t)
         pc = self.p["pacing"]
         cfg = self.speed_cfg(shot.streak, t)
         a, first = shot.anchor_time, shot.kill_times[0]
@@ -198,8 +219,172 @@ class _Layout:
         out_post = cfg["so"] / cfg["ss"] + cfg["f"] + max(src_post - cfg["so"], 0) / cfg["post"]
         return out_pre, out_post, cfg
 
+    # ------------------------------------------------------------------ Smart Sequence
+
+    def _seq_cfg(self, shot: Shot, t: float | None = None) -> tuple[bool, dict]:
+        final = shot.seq.get("part", 0) == shot.seq.get("parts", 1) - 1
+        return final, (self.speed_cfg(shot.streak, t) if final else dict(NATURAL))
+
+    def _seq_post(self, final: bool, cfg: dict) -> tuple[float, float]:
+        """(desired, minimum) output seconds after the part's last kill."""
+        if final:
+            post = self.p["pacing"]["context_post_s"]
+            want = cfg["so"] / cfg["ss"] + cfg["f"] + max(post - cfg["so"], 0) / cfg["post"]
+            return want, cfg["so"] / cfg["ss"] + cfg["f"] + 0.2
+        return self.seq["kill_post_s"] + 0.25, 0.35
+
+    def _seq_desired(self, shot: Shot, t: float | None = None) -> tuple[float, float, dict]:
+        from .sequence import estimate_part_seconds
+        final, cfg = self._seq_cfg(shot, t)
+        out_post = self._seq_post(final, cfg)[0]
+        est = shot.seq.get("est_s") or estimate_part_seconds(shot, self.p, self.seq)
+        return max(est - out_post, 0.5), out_post, cfg
+
+    def place_sequence(self, shot: Shot, c: float, force_impact: float | None = None,
+                       must_end: bool = False) -> Segment | None:
+        """One part of a sequence: every kill at natural speed and on a beat where the footage allows,
+        downtime between kills sped up (eased by the time map), the last kill of the sequence with the
+        preset's impact treatment. Earlier parts end on a clean internal cut after their last kill."""
+        sq, pc, fps = self.seq, self.p["pacing"], self.fps
+        final, cfg = self._seq_cfg(shot, c)
+        kt, n = shot.kill_times, len(shot.kill_times)
+        pre_w, post_w, vmax, margin = sq["kill_pre_s"], sq["kill_post_s"], sq["max_speed"], 0.02
+        beats = [b - c for b in self.beats] if self.beat_sync else []
+        q = lambda x: round(x * fps) / fps
+        pieces: list[Piece] = []
+        T = 0.0
+        span0 = (0.0, 0.0)
+
+        def add(kind, s0, s1, out):
+            nonlocal T
+            if out > 1e-9:
+                pieces.append(Piece(kind, s0, s1, T, T + out))
+                T += out
+
+        def pick(lo, hi, want, forced=None):
+            if forced is not None and lo - 1e-6 <= forced <= hi + 1e-6:
+                return q(forced)
+            cands = [b for b in beats if lo - 1e-6 <= b <= hi + 1e-6]
+            return q(min(cands, key=lambda b: abs(b - want))) if cands else q(min(max(want, lo), hi))
+
+        def approach(avail, anchor):
+            """(normal 1x, ramp output R, ramp speed, slow-in source) before a kill, fitted to avail."""
+            if not anchor:
+                return min(pre_w, avail), 0.0, 1.0, 0.0
+            nw, R, ru, sp = max(pre_w * 0.7, 0.35), cfg["R"], cfg["ru"], cfg["sp"]
+            over = nw + R * ru + sp - avail
+            for _ in range(3):
+                if over <= 0:
+                    break
+                if nw > 0:
+                    cut = min(nw, over); nw -= cut; over -= cut
+                elif R > 0:
+                    cut = min(R * ru, over); R -= cut / ru; over -= cut
+                else:
+                    sp = max(sp - over, 0.0); over = 0
+            return nw, R, ru, sp
+
+        def lay_out(first_at):
+            nonlocal T, pieces, span0
+            pieces, T = [], 0.0
+            times = []
+            s_prev, K = None, 0.0
+            for j in range(n):
+                anchor = final and j == n - 1
+                forced = (force_impact - c) if anchor and force_impact is not None else None
+                avail = kt[j] - margin if j == 0 else kt[j] - s_prev
+                nw, R, ru, sp = approach(avail, anchor)
+                ss = cfg["ss"] if anchor else 1.0
+                app_src, app_out = nw + R * ru + sp, nw + R + (sp / ss if sp else 0.0)
+                if j == 0:
+                    # Natural-speed lead-in; its length is flexible so the kill can land on a beat.
+                    x_max = max(min(kt[0] - margin - app_src, max(pc["context_pre_s"] * 1.6, 1.0)), 0.0)
+                    x_want = min(max(pc["context_pre_s"] - app_src, 0.15), x_max)
+                    if self.p.get("composition") and c < 0.1:
+                        x_want = min(x_want, self.p["composition"].get("opening_context_s", 1.1))
+                    K = pick(min(0.3, x_max) + app_out, x_max + app_out, x_want + app_out, forced) \
+                        if first_at is None else q(min(max(first_at, min(0.3, x_max) + app_out), x_max + app_out))
+                    if first_at is None:
+                        span0 = (min(0.3, x_max) + app_out, x_max + app_out)
+                    x = max(K - app_out, 0.0)
+                    add("normal", kt[0] - app_src - x, kt[0] - app_src, x)
+                else:
+                    gap = kt[j] - app_src - s_prev
+                    if gap <= 0.25:
+                        # Kills close together: natural speed straight through.
+                        K = q(T + gap + app_out) if gap > 0 else q(T + app_out)
+                        add("normal", s_prev, s_prev + max(gap, 0.0), max(K - app_out - T, 0.0))
+                    else:
+                        lo, hi = T + gap / vmax + app_out, T + gap + app_out
+                        K = pick(lo, hi, lo, forced)
+                        add("ramp" if gap / max(K - app_out - T, 1e-6) > 1.05 else "normal",
+                            s_prev, s_prev + gap, max(K - app_out - T, 1e-3))
+                base = kt[j] - app_src
+                add("normal", base, base + nw, nw)
+                add("ramp", base + nw, base + nw + R * ru, R)
+                add("slow", kt[j] - sp, kt[j], sp / ss if sp else 0.0)
+                if pieces:
+                    pieces[-1].out_end = K
+                T = K
+                times.append(K)
+                if j < n - 1:
+                    pw = min(post_w, kt[j + 1] - kt[j])
+                    add("normal", kt[j], kt[j] + pw, pw)
+                    s_prev = kt[j] + pw
+            return K, times
+
+        K, times = lay_out(None)
+        on_beat = lambda x: any(abs(x - b) <= 0.5 / fps + 1e-9 for b in beats)
+        if beats and n > 1:
+            # Kills that are close together cannot move independently: shift the whole run via the
+            # first kill's lead-in so the final kill (and as many others as possible) hit beats.
+            def score(ts):
+                last_ok = (abs(ts[-1] - (force_impact - c)) <= 0.5 / fps) if final and force_impact is not None \
+                    else on_beat(ts[-1])
+                return (last_ok, sum(on_beat(x) for x in ts))
+            best_k, best = None, score(times)
+            f0, f1 = math.ceil(span0[0] * fps - 1e-6), math.floor(span0[1] * fps + 1e-6)
+            for f in range(f0, f1 + 1):                 # every frame of the lead-in's range
+                b = f / fps
+                trial = score(lay_out(b)[1])
+                if trial > best:
+                    best_k, best = b, trial
+            K, times = lay_out(best_k)
+        impact = c + K
+        out_post, min_post = self._seq_post(final, cfg)
+        if impact + min_post > self.D + 1e-6:
+            return None
+        lo = impact + min_post
+        hi = impact + out_post * 1.6 + 0.4
+        grid = [g for g in self.cut_grid(impact) if lo - 1e-6 <= g <= self.D + 1e-6]
+        if grid:
+            within = [g for g in grid if g <= max(hi, lo + 0.01)]
+            end = min(within or grid[:1], key=lambda g: abs(g - (impact + out_post)))
+        else:
+            end = min(max(impact + out_post, lo), self.D)
+        for d in self.drops:
+            if self.reserved_drop is not None and abs(d - self.reserved_drop) < 1e-6:
+                continue
+            if lo <= d < end - 1e-6:
+                end = d
+                break
+        if must_end or self.D - end < pc["min_shot_s"]:
+            end = self.D
+        cf, imf, ef = self.frame(c), self.frame(impact), self.frame(end)
+        if not (cf < imf < ef):
+            return None
+        P = (imf - cf) / fps
+        if pieces:
+            pieces[-1].out_end = P
+        seg = Segment(index=0, shot=shot.describe(), video_path=shot.video_path, clip_duration=shot.clip_duration,
+                      cut_in=cf, cut_out=ef, impact_frame=imf)
+        seg.pieces = pieces + post_pieces(kt[-1], shot.clip_duration, P, (ef - imf) / fps, cfg)
+        return seg
+
     def place(self, shot: Shot, c: float, force_impact: float | None = None,
               must_end: bool = False) -> Segment | None:
+        if shot.kind == "sequence":
+            return self.place_sequence(shot, c, force_impact, must_end)
         pc = self.p["pacing"]
         out_pre, out_post, cfg = self.desired(shot, c)
         min_pre = cfg["sp"] / cfg["ss"] + cfg["R"] + 0.15
@@ -350,6 +535,18 @@ def solve_pieces(a: float, clip_dur: float, P: float, Q: float, cfg: dict) -> li
     return pieces
 
 
+def post_pieces(a: float, clip_dur: float, at: float, Q: float, cfg: dict) -> list[Piece]:
+    """Pieces after an impact at output time `at` (slow-out, freeze, post-roll), same rules as solve_pieces."""
+    body = solve_pieces(a, clip_dur, 1.0, Q, dict(cfg, R=0.0, sp=0.0))
+    out = []
+    for p in body:
+        if p.out_start >= 1.0 - 1e-9:
+            out.append(Piece(p.kind, p.src_start, p.src_end, p.out_start - 1.0 + at, p.out_end - 1.0 + at))
+    if out:
+        out[-1].out_end = at + Q
+    return out
+
+
 def _src_to_out(pieces: list[Piece], src_t: float) -> float | None:
     for p in pieces:
         if p.kind != "freeze" and p.src_start - 1e-6 <= src_t <= p.src_end + 1e-6 and p.src_end > p.src_start:
@@ -390,15 +587,80 @@ def _add_handles(seg: Segment, fps: int) -> None:
     seg.pieces = merged
 
 
+# ----------------------------------------------------------------------------- Smart Sequence helpers
+
+def _dropped_warning(parts: list[Shot]) -> str:
+    n = sum(len(p.kills) for p in parts)
+    return (f"{n} earlier kill(s) of a sequence were left out so its final kill reaches the drop "
+            "('Preserve full sequences' is off).")
+
+
+def _place_sequence_group(g: Group, is_best: bool, lay: _Layout, segments: list[Segment], c: float,
+                          drop_rel: float | None, whole: bool, warnings: list[str]) -> tuple[bool, float, float]:
+    """Place every part of one sequence back to back. Returns (montage done, new cursor, seconds added).
+
+    If the song runs out mid-sequence the music window is extended (when the song has music left)
+    instead of dropping kills; if that is impossible the whole sequence is left out with a warning.
+    """
+    fps = lay.fps
+    start_c, start_n, added = c, len(segments), 0.0
+    kills = sum(len(s.kills) for s in g.shots)
+    for _attempt in range(4):
+        del segments[start_n:]
+        c, ok = start_c, True
+        for i, shot in enumerate(g.shots):
+            anchor = is_best and i == len(g.shots) - 1
+            seg = lay.place(shot, c, force_impact=drop_rel if anchor else None)
+            if seg is None or (seg.cut_out / fps >= lay.D - 1e-6 and i < len(g.shots) - 1):
+                ok = False
+                break
+            segments.append(seg)
+            c = seg.cut_out / fps
+        if ok:
+            break
+        need = sum(sum(lay.desired(s)[:2]) for s in g.shots[i:]) * 1.3 + 1.0
+        if not whole:
+            break
+        more = lay.extend(need)
+        if not more:
+            break
+        added += more
+    if not ok and whole:
+        del segments[start_n:]
+        warnings.append(f"A {kills}-kill sequence did not fit in the song and was left out completely "
+                        "(no kill was cut out of it). Choose a longer song or duration.")
+        return False, start_c, 0.0
+    if not ok:
+        shown = sum(len(s.shot["kill_ids"]) for s in segments[start_n:])
+        if shown < kills:
+            warnings.append(f"Only {shown} of {kills} kills of a sequence fit before the end of the song "
+                            "('Preserve full sequences' is off).")
+        return True, c, added
+    if is_best and drop_rel is not None and lay.p.get("composition"):
+        last = segments[-1]
+        if abs(last.impact_frame / fps - drop_rel) > .51 / fps:
+            warnings.append('The strongest play could not reach the detected drop with the available footage.')
+    if added:
+        over = c - (lay.D - added)
+        lay._window(lay.start + c)            # the montage ends where the sequence ends
+        warnings.append(f"Montage extended by {over:.1f}s so a {kills}-kill sequence is shown complete.")
+        return True, c, over
+    return c >= lay.D - 1e-6, c, added
+
+
 # ----------------------------------------------------------------------------- public API
 
 def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_s: float, fps: int,
-                   width: int, height: int, music_start: float | None = None, seed: int = 0) -> Timeline:
+                   width: int, height: int, music_start: float | None = None, seed: int = 0,
+                   editing: dict | None = None) -> Timeline:
+    """editing: Smart Sequence settings (sequence.config()); None = Dynamic Montage."""
     fx = preset["effects"]
     beat_sync = fx["beat_sync"].get("enabled", True)
     profile = preset.get('composition') or {}
     start, end = music_window(analysis, target_s, preset["pacing"]["intro_lead_s"], music_start, profile)
-    lay = _Layout(analysis, preset, fps, start, end, beat_sync)
+    lay = _Layout(analysis, preset, fps, start, end, beat_sync, seq=editing)
+    whole = bool(editing and editing["preserve_full_sequences"])   # never drop kills of a sequence
+    extended_s = 0.0
     warnings: list[str] = []
     if not groups:
         raise ValueError("No clips match the filters: nothing to put in the montage.")
@@ -438,6 +700,20 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
 
     filler_min = preset["pacing"]["min_shot_s"] + 0.8
 
+    def drop_ready(g: Group, c0: float) -> bool:
+        """Smart Sequence: start the best sequence once its final kill can reach the drop (simulated
+        with the real placement, since a whole sequence cannot be trimmed to fit)."""
+        cur = c0
+        for i, shot in enumerate(g.shots):
+            last = i == len(g.shots) - 1
+            seg = lay.place(shot, cur, force_impact=drop_rel if last else None)
+            if seg is None:
+                return True
+            if last:
+                return seg.impact_frame / fps >= drop_rel - .51 / fps
+            cur = seg.cut_out / fps
+        return True
+
     while c < lay.D - 0.3:
         remaining = lay.D - c
         if hook is not None:
@@ -446,12 +722,15 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
             if not queue:
                 break
             g = queue.pop(0)
-        elif not best_done and (drop_rel is None and c >= lay.D * 0.3 or
-                                drop_rel is not None and drop_rel - c <= time_to_anchor(best.shots) + filler_min):
+        elif not best_done and (drop_rel is None and c >= lay.D * 0.3 or drop_rel is not None and (
+                drop_ready(best, c) if editing is not None else
+                drop_rel - c <= time_to_anchor(best.shots) + filler_min)):
             # Start the best play now; drop story shots from the front if they cannot fit before the drop.
             story = list(best.shots)
-            while drop_rel is not None and len(story) > 1 and time_to_anchor(story) > drop_rel - c + 0.3:
+            while not whole and drop_rel is not None and len(story) > 1 and time_to_anchor(story) > drop_rel - c + 0.3:
                 story.pop(0)
+            if editing and len(story) < len(best.shots):
+                warnings.append(_dropped_warning(best.shots[:len(best.shots) - len(story)]))
             best = Group(story, best.score)
             g, best_done = best, True
         elif not finale_done and (remaining <= group_est(finale) * 1.3 or not pool_pre and best_done):
@@ -466,9 +745,25 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
             g, finale_done = finale, True
         else:
             break
+        if editing is not None and g is not best:
+            # A whole sequence cannot be shortened: near the end prefer one that fits the music left.
+            room = lay.D - c
+            pool = queue if order == "chronological" else pool_pre
+            if group_est(g) > room * 1.15 + 1.0:
+                fits = [x for x in pool if group_est(x) <= room * 1.15 + 1.0]
+                if fits:
+                    alt = fits[0] if order == "chronological" else max(fits, key=lambda x: x.score)
+                    pool.remove(alt)
+                    g = alt
+                elif room <= 2.5 and segments:
+                    break             # the last shot's ending is stretched to the end instead
+                elif pool and min(group_est(x) for x in pool) < group_est(g):
+                    alt = min(pool, key=group_est)  # least overrun
+                    pool.remove(alt)
+                    g = alt
         if g is best:
             lay.reserved_drop = None
-            if profile and drop_rel is not None:
+            if profile and drop_rel is not None and not whole:
                 story = list(g.shots)
                 # Snapping an earlier story shot to its cut grid can consume much more
                 # time than desired(). Simulate the real layout before promising the drop.
@@ -484,8 +779,16 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
                     if trial is not None and abs(trial.impact_frame / fps - drop_rel) <= .51 / fps:
                         break
                     story.pop(0)
+                if editing and len(story) < len(g.shots):
+                    warnings.append(_dropped_warning(g.shots[:len(g.shots) - len(story)]))
                 best = Group(story, best.score)
                 g = best
+        if editing is not None:
+            done, c, added = _place_sequence_group(g, g is best, lay, segments, c, drop_rel, whole, warnings)
+            extended_s += added
+            if done:
+                break
+            continue
         for i, shot in enumerate(g.shots):
             is_anchor_shot = g is best and i == len(g.shots) - 1
             seg = lay.place(shot, c, force_impact=drop_rel if is_anchor_shot else None)
@@ -510,8 +813,17 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
             shot_kills = last.shot["kill_times"]
             cfg = lay.speed_cfg(last.shot["streak"])
             last.cut_out = end_frame
-            last.pieces = solve_pieces(shot_kills[-1], last.clip_duration, (imf - last.cut_in) / fps,
-                                       (end_frame - imf) / fps, cfg)
+            if last.shot.get("sequence"):
+                # Keep the sequence body (kills and ramps); only the ending gets longer.
+                seq = last.shot["sequence"]
+                if seq["part"] != seq["parts"] - 1:
+                    cfg = dict(NATURAL)
+                P = (imf - last.cut_in) / fps
+                last.pieces = [p for p in last.pieces if p.out_end <= P + 1e-9] + post_pieces(
+                    shot_kills[-1], last.clip_duration, P, (end_frame - imf) / fps, cfg)
+            else:
+                last.pieces = solve_pieces(shot_kills[-1], last.clip_duration, (imf - last.cut_in) / fps,
+                                           (end_frame - imf) / fps, cfg)
         else:
             warnings.append(f"Not enough matching clips: montage is {last.cut_out / fps:.1f}s instead of "
                             f"{lay.D:.1f}s. Loosen the filters or lower the minimum kill count.")
@@ -540,6 +852,8 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
             kind = "flash" if on_drop and "flash" in types else _stable_pick(types, seg.shot["shot_id"])
         n = 1 if kind == "cut" else max(2, int(round(tcfg.get("duration_s", 0.2) * fps)))
         prev = segments[k - 1]
+        if seg.shot.get("sequence") and prev.shot.get("sequence", {}).get("id") == seg.shot["sequence"]["id"]:
+            kind = "cut"      # internal cut inside one sequence: always a clean hard cut
         # Keep every shot at least 2 frames longer than its transitions.
         n = min(n, max(1, (prev.cut_out - prev.cut_in) // 2), max(1, (seg.cut_out - seg.cut_in) // 2))
         prev.tail = math.ceil(n / 2)
@@ -578,5 +892,6 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
         music={"path": analysis["path"], "start": start, "end": start + end_frame / fps, "bpm": analysis["bpm"]},
         segments=segments, badges=badges, beats=lay.beats, drops=lay.drops, warnings=warnings,
         structure={'seed': seed, 'profile': profile, 'climax': drop_rel,
+                   **({'editing': {'mode': 'smart', **editing, 'extended_s': round(extended_s, 3)}} if editing else {}),
                    'sections': analysis.get('sections', []), 'confidence': analysis.get('confidence')},
     )
