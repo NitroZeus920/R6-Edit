@@ -58,3 +58,48 @@ database, clip metadata, cache, music or video was shared with it).
 | Throughput | report 1/2/3-worker fps and peak memory; full pipeline ≥ 15 fps at 1080p30, memory < 6 GB |
 
 See `docs/codex/01_effects_audit.md` for Codex's full audit.
+
+## 4. Implementation status and measurements
+
+Measured on the real ace clip (4K source, 1080p output), same kill/window for V1 and V2
+(`tools/effect_samples.py --tag baseline|v2`, frames 100–200 around the impact):
+
+| Variant | V1 duplicated frames | V2 | V1 discontinuities ("pops") | V2 | V1 max luma jump | V2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| speed ramp | 40 | 0 | 17 | 0 | 32.0 | 31.5 |
+| all effects | 18 | 0 | 13 | 1 (the impact) | 121.0 (grey flash wash) | 40.9 |
+
+A scene change in the untouched footage gives a luma jump of ~38, so V2's flash stays inside the
+footage's natural range while V1's flash was three times larger than any real cut.
+
+Throughput (`tools/bench_engine.py`, aggressive preset, 6 shots / 774 frames, AMF):
+1 worker 16.3 fps · 2 workers 28.9 fps · 3 workers 31.6 fps (default `parallel_segments` = 3).
+
+Gates covered by `tests/test_fx.py`: monotone C1 time map with the kill pinned exactly; freeze holds
+the kill frame; zero uncovered pixels under extreme shake/zoom/rotation (inverse-corner check, not
+reflected borders); spectral jitter limit (< 5 % of motion energy above fps/4) and a snap-free hit
+onset; shake never vanishes when the frequency is set high; bit-exact identity with all effects off;
+exposure LUT keeps blacks black; game audio kill transient within 10 ms of the impact frame, with and
+without a freeze.
+
+## 5. Codex review round 1: outcome
+
+All seven findings were confirmed and fixed: LUT cache eviction crash; neutral camera not exactly
+identity; spring normalisation depending on the evaluated timestamps (now analytic peak);
+clip-end clamp able to break the kill pin (now source-cadence bound + validation); padding holds
+picking up freeze styling (freeze styling now requires `freeze.enabled`); easing consuming footage
+during a hold (deceleration now completes before the hold); octave/axis multipliers escaping the
+shake band limit (components folded into the band, never dropped).
+
+## 6. Accepted trade-offs
+
+- **Shake moves the crosshair.** The crosshair is baked into the footage, so any translation moves
+  it. Amplitudes are small (≤ 13 px at 1080p in the most aggressive preset) and decay within
+  ~0.4 s; the "Clean Competitive" and "Minimal" presets disable shake entirely.
+- **Kill freezes ring out.** During a freeze the game audio continues from the kill instant at
+  normal speed and fades out, so the gunshot lands on the frame instead of being silenced. After the
+  freeze the slowed audio resumes from the kill instant, so a short tail can be heard twice, quietly.
+- **Slow motion is honest.** 30 fps sources slowed to 0.3× use real frames, either nearest
+  (`slowmo_mode: nearest`) or a two-frame blend (`blend`). No frames are synthesised and nothing
+  is presented as true high-frame-rate footage. Motion blur uses optical flow measured between
+  real neighbouring frames to smear moving content; static HUD pixels stay sharp.

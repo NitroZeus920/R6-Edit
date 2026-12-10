@@ -58,13 +58,13 @@ Medal is re-read on every start and with **Sync Medal**, so new clips are picked
 
 ## Presets
 
-| Preset | Pacing | Look |
-| --- | --- | --- |
-| Aggressive Velocity | cuts on every beat, hard ramps | heavy shake, zoom punches, flash/whip transitions |
-| Cinematic | cuts on downbeats, long slow-mo | teal-orange grade, 2.39 letterbox, grain, dissolves |
-| Clean Competitive | chronological, real-time | light grade, no shake or blur, hard cuts |
-| Dark Phonk | beat cuts, freeze on 3K+ | crushed purple grade, heavy grain, pitch-down slow-mo |
-| Minimal Beat Sync | kill exactly on the beat, no ramps | subtle grade only, no overlays |
+| Preset | Pacing and motion | Effects (fire only when a kill is strong enough) | Look |
+| --- | --- | --- | --- |
+| Aggressive Velocity | beat cuts, 1.9× → 0.3× cubic ramps | zoom punch + kick on most kills; rotation and colour split only on big multikills; beat pulses on loud beats | punchy grade, flash/whip transitions |
+| Cinematic | downbeat cuts, long 0.35× quint-eased slow-mo | 270° shutter blur, slow push-ins, highlight bloom, desaturated freeze on 4K+; no flash, almost no shake | teal-orange, 2.39 letterbox, grain, dissolves |
+| Clean Competitive | chronological, real-time, brief 0.6× dip | small zoom and soft exposure lift on strong kills only; no shake, no blur | natural colours, hard cuts |
+| Dark Phonk | beat cuts, 1.7× → 0.3× expo ramps | springy bouncing zoom, slow heavy wobble, bloom, colour split, crushed freeze on 3K+, bass-beat pulses | crushed purple grade, heavy grain |
+| Minimal Beat Sync | kill exactly on the beat, no ramps | none: pixel-identical footage | subtle grade, no overlays |
 
 Presets are JSON files in `presets/`. Each one overrides `presets/_base.json` (scoring weights,
 selection, pacing, speed ramp, every effect's parameters, grade, overlay style and audio levels).
@@ -102,11 +102,22 @@ strongest plays follow, the second-best closes. Each shot is normal speed → sp
 around the kill (impact exactly on a beat) → optional freeze → back to normal, with cuts on beats
 or downbeats depending on energy. Slow-mo never reads outside the clip.
 
-**Rendering.** Each shot is one FFmpeg filter graph (retime, motion blur only over sped-up
-frames, freeze, camera shake/zoom, flash, grade, letterbox, vertical crop or blurred fill),
-rendered in parallel and cached. Shots are joined with xfade transitions; HyperFrames renders the
-kill badges and title as a transparent overlay (preview mode uses FFmpeg text instead, for speed).
-Encoding uses AMD AMF (`h264_amf`) when a real test encode succeeds, otherwise libx264.
+**Rendering (Effects Engine V2).** Each shot is decoded by FFmpeg as raw frames and rendered in
+Python/OpenCV from continuous curves, then FFmpeg applies the framing, colour grade and letterbox
+and encodes it. A shot *director* rates every kill (streak, headshot, music energy, drops, recent
+kills) and only fires the effects whose activation thresholds that kill passes, so small kills stay
+clean and multikills on a drop get the full treatment. Speed changes follow an eased, continuous
+speed curve whose integral is pinned so the kill frame lands exactly on the beat. Camera zoom,
+band-limited shake, kick and rotation are one transform with an automatically smoothed overscan
+(no black borders, no zoom pumping). Motion blur integrates real frames across a virtual shutter,
+including the camera move, plus optical-flow blur on fast footage (static HUD stays sharp).
+Exposure flashes work in linear light with a highlight roll-off (blacks stay black); bloom,
+chromatic aberration and freeze desaturation are available per preset. Game audio is retimed
+with exactly the same curve as the picture. Shots render in parallel (about 30 fps total on a
+Ryzen 5 5600X with 3 workers) and are cached; shots are joined with xfade transitions; HyperFrames
+renders the kill badges and title as a transparent overlay (preview mode uses FFmpeg text instead,
+for speed). Encoding uses AMD AMF (`h264_amf`) when a real test encode succeeds, otherwise libx264.
+Design notes and measurements: `docs/effects_v2_design.md`.
 
 **Audio.** Game, microphone and Discord tracks are detected from Medal's stream titles and can be
 toggled; Medal's "All Audio" mix (which contains your voice) is only used for clips that have no
@@ -125,8 +136,10 @@ retried on the CPU; a failed encode deletes its half-written `.partial.mp4`.
 - **60 FPS:** your clips are 30 fps. A 60 fps export shows each gameplay frame twice; only the
   zooms, shake and transitions move at 60. No frames are invented.
 - **1440p** is upscaled from 1080p: sharper delivery on YouTube, no extra detail.
-- Slow motion duplicates real frames (or blends them in Cinematic); it is not optical-flow
-  interpolation.
+- Slow motion shows real frames (nearest, or a two-frame blend); no frames are synthesised.
+  Optical flow is only used to add motion blur, never to invent in-between frames.
+- Camera shake moves the whole picture, including the crosshair baked into the footage (small,
+  short movements; off in Clean Competitive and Minimal).
 - Final renders with overlays take a few minutes (HyperFrames renders every overlay frame in
   headless Chrome); previews take about a minute.
 

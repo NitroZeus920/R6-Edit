@@ -4,7 +4,8 @@ const EFFECT_LABELS = {
   speed_ramp: "Velocity / speed ramps", shake: "Impact shake", zoom: "Zoom punches", flash: "Flash",
   motion_blur: "Motion blur", freeze: "Freeze frames", transitions: "Smooth transitions",
   color_grade: "Colour grade", beat_sync: "Beat-synced cuts", overlays: "Kill badges & title",
-  letterbox: "Letterbox", grain: "Film grain",
+  letterbox: "Letterbox", grain: "Film grain", rotation: "Camera roll", chromatic: "Colour split",
+  bloom: "Highlight bloom", beat_pulse: "Beat pulses",
 };
 const STREAK = { 1: "Kill", 2: "Double", 3: "3K", 4: "4K", 5: "ACE" };
 let state = null, preset = null, orientation = "horizontal", currentJob = null, pollTimer = null;
@@ -43,13 +44,7 @@ async function init() {
       soft.map((c) => `${c.name}: ${c.detail}`).join(" · ");
   }
   fillMusic(store.get("music", ""));
-  const presetIds = Object.keys(state.presets);
-  for (const id of presetIds) {
-    const p = state.presets[id];
-    $("presets").append(el("div", { class: "preset", "data-id": id, onclick: () => selectPreset(id) },
-      el("b", {}, p.name), el("span", {}, p.description)));
-  }
-  selectPreset(presetIds.includes(store.get("preset")) ? store.get("preset") : presetIds[0]);
+  buildPresetGrid();
   for (const id of ["duration", "resolution", "fps", "min_kills", "vertical_mode"]) {
     const saved = store.get(id, null);
     if (saved !== null) $(id).value = saved;
@@ -62,6 +57,33 @@ async function init() {
   loadLibrary(false);
   loadOutputs();
 }
+
+function buildPresetGrid() {
+  $("presets").innerHTML = "";
+  const presetIds = Object.keys(state.presets);
+  for (const id of presetIds) {
+    const p = state.presets[id];
+    $("presets").append(el("div", { class: "preset" + (p.custom ? " custom" : ""), "data-id": id,
+      onclick: () => selectPreset(id) }, el("b", {}, p.name + (p.custom ? " ★" : "")), el("span", {}, p.description)));
+  }
+  selectPreset(presetIds.includes(store.get("preset")) ? store.get("preset") : presetIds[0]);
+}
+
+// Called by the Effect Lab after saving a custom preset.
+window.reloadPresets = async function () {
+  state = await api("/api/state");
+  buildPresetGrid();
+  return state.presets;
+};
+
+function showTab(name) {
+  store.set("tab", name);
+  $("montageView").classList.toggle("hidden", name !== "montage");
+  $("labView").classList.toggle("hidden", name !== "lab");
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.tab === name);
+  if (name === "lab" && window.labOpen) window.labOpen();
+}
+for (const b of document.querySelectorAll("#tabs button")) b.onclick = () => showTab(b.dataset.tab);
 
 function fillMusic(selected) {
   const sel = $("music");
@@ -263,4 +285,5 @@ $("cancelBtn").onclick = () => currentJob && api(`/api/jobs/${currentJob}/cancel
 $("openOutBtn").onclick = () => api("/api/open-output", {});
 $("clearCacheBtn").onclick = async () => { const r = await api("/api/cache/clear", {}); alert(`Freed ${r.freed_mb} MB of cache.`); };
 $("clearHistBtn").onclick = async () => { if (confirm("Forget which clips were used in past montages?")) await api("/api/history/clear", {}); };
-init().catch((e) => { $("lib").textContent = "Startup failed: " + e.message; });
+init().then(() => showTab(store.get("tab", "montage")))
+  .catch((e) => { $("lib").textContent = "Startup failed: " + e.message; });

@@ -100,13 +100,20 @@ def pick_encoder(preference: str = "auto") -> str:
 
 def video_codec_args(kind: str, quality: str) -> list[str]:
     """kind: amf|cpu. quality: intermediate|final|preview."""
+    # Final exports are peak-capped: constant-QP has no ceiling, and film grain (random per frame)
+    # would otherwise reach 150+ Mbps. 30 Mbps average / 50 Mbps peak is far above YouTube's
+    # 1080p recommendation (8-12 Mbps), so clean footage is unaffected.
+    if kind == "amf" and quality == "final":
+        return ["-c:v", "h264_amf", "-quality", "quality", "-rc", "vbr_peak", "-b:v", "30M", "-maxrate", "50M",
+                "-bufsize", "50M", "-pix_fmt", "yuv420p"]
     if kind == "amf":
         qp = {"intermediate": (12, 14), "final": (18, 20), "preview": (26, 28)}[quality]
         return ["-c:v", "h264_amf", "-quality", "quality" if quality != "preview" else "speed",
                 "-rc", "cqp", "-qp_i", str(qp[0]), "-qp_p", str(qp[1]), "-qp_b", str(qp[1] + 2),
                 "-pix_fmt", "yuv420p"]
     crf, preset = {"intermediate": (12, "veryfast"), "final": (17, "slow"), "preview": (26, "ultrafast")}[quality]
-    return ["-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-pix_fmt", "yuv420p"]
+    cap = ["-maxrate", "50M", "-bufsize", "100M"] if quality == "final" else []
+    return ["-c:v", "libx264", "-crf", str(crf), "-preset", preset, *cap, "-pix_fmt", "yuv420p"]
 
 
 def hyperframes_cli() -> Path | None:

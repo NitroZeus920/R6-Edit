@@ -60,20 +60,43 @@ def cache_dir(settings: dict, *parts: str) -> Path:
 
 
 def list_presets() -> dict[str, dict]:
+    """Built-in presets first, then custom ones saved from the Effect Lab (user_*.json)."""
     presets = {}
-    for file in sorted(PRESET_DIR.glob("*.json")):
+    files = sorted(PRESET_DIR.glob("*.json"), key=lambda f: (f.stem.startswith("user_"), f.stem))
+    for file in files:
         if file.stem.startswith("_"):
             continue
-        presets[file.stem] = load_preset(file.stem)
+        try:
+            presets[file.stem] = load_preset(file.stem)
+        except (ValueError, FileNotFoundError, json.JSONDecodeError):
+            continue   # a broken custom preset must not take the app down
     return presets
 
 
-def load_preset(preset_id: str) -> dict:
-    base_file = PRESET_DIR / "_base.json"
-    base = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {}
+def _read_preset(preset_id: str) -> dict:
     file = PRESET_DIR / f"{preset_id}.json"
     if not file.is_file():
         raise FileNotFoundError(f"Unknown preset '{preset_id}'")
-    preset = deep_merge(base, json.loads(file.read_text(encoding="utf-8")))
+    return json.loads(file.read_text(encoding="utf-8"))
+
+
+def load_preset(preset_id: str) -> dict:
+    """_base.json <- [extended preset <- ...] <- this preset. `"extends": "<id>"` chains presets,
+    so a custom preset only stores what it changes."""
+    base_file = PRESET_DIR / "_base.json"
+    base = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {}
+    chain, seen, pid = [], set(), preset_id
+    while pid:
+        if pid in seen or len(chain) > 8:
+            raise ValueError(f"Preset '{preset_id}' has a circular 'extends' chain")
+        seen.add(pid)
+        data = _read_preset(pid)
+        chain.append(data)
+        pid = data.get("extends")
+    preset = base
+    for data in reversed(chain):
+        preset = deep_merge(preset, {k: v for k, v in data.items() if k != "extends"})
     preset["id"] = preset_id
+    preset["custom"] = preset_id.startswith("user_")
+    preset["extends"] = chain[0].get("extends")
     return preset

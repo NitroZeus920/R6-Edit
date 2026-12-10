@@ -13,16 +13,18 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from . import history, library, medal, music, render, tools
-from .config import WEB_DIR, list_presets, load_settings, resolve_dir
+from . import history, lab, library, medal, music, render, tools
+from .config import WEB_DIR, cache_dir, list_presets, load_preset, load_settings, resolve_dir
 
 SETTINGS = load_settings()
 JOBS: dict[str, dict] = {}
 JOB_QUEUE: "queue.Queue[str]" = queue.Queue()
 STATE_LOCK = threading.Lock()
 _LIBRARY: dict = {}
+_KILLS: list = []
+LAB = lab.LabJobs()
 _DOCTOR: list = []
 _DOCTOR_LOCK = threading.Lock()
 
@@ -63,10 +65,17 @@ def _library(force: bool = False) -> dict:
         if force or not _LIBRARY:
             doc = medal.load_clip_document(SETTINGS, force=force)
             kills = library.build_kills(doc, SETTINGS.get("kill_time_offset_s", 0.0))
+            _KILLS[:] = kills
             _LIBRARY.clear()
             _LIBRARY.update({"stats": library.library_stats(kills), "summary": doc["summary"],
                              "database": doc["source_database"]})
         return dict(_LIBRARY)
+
+
+def _kills() -> list:
+    if not _KILLS:
+        _library()
+    return list(_KILLS)
 
 
 def _browse_music() -> str | None:
@@ -150,10 +159,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 return self._send_file(WEB_DIR / "index.html", "text/html; charset=utf-8")
-            if path in ("/app.js", "/style.css"):
+            if path in ("/app.js", "/lab.js", "/style.css"):
                 return self._send_file(WEB_DIR / path.lstrip("/"))
             if path == "/api/state":
-                presets = {k: {"name": v["name"], "description": v["description"],
+                presets = {k: {"name": v["name"], "description": v["description"], "custom": v.get("custom", False),
                                "effects": {e: bool(c.get("enabled", True)) for e, c in v["effects"].items()},
                                "pacing": v["pacing"]} for k, v in list_presets().items()}
                 return self._send_json({
@@ -174,6 +183,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"status": job["status"], "stage": p.stage, "percent": p.percent,
                                         "message": p.message, "log": p.log_lines[-80:], "error": job.get("error"),
                                         "result": job.get("result"), "mode": job["options"].mode})
+            if path == "/api/lab/schema":
+                return self._send_json(lab.schema())
+            if path == "/api/lab/shots":
+                q = parse_qs(urlparse(self.path).query)
+                base = (q.get("preset") or ["aggressive_velocity"])[0]
+                return self._send_json({"shots": lab.list_shots(_kills(), load_preset(base))})
+            if path.startswith("/api/lab/preset/"):
+                p = load_preset(unquote(path.split("/")[4]))
+                return self._send_json({k: p[k] for k in ("id", "name", "description", "speed", "effects", "custom")})
+            if path.startswith("/api/lab/jobs/"):
+                st = LAB.status(path.split("/")[4])
+                return self._send_json(st) if st else self._send_json({"error": "unknown job"}, 404)
+            if path.startswith("/lab-media/"):
+                lab_dir = cache_dir(SETTINGS, "lab", "previews").resolve()
+                target = (lab_dir / unquote(path[len("/lab-media/"):])).resolve()
+                if target.parent != lab_dir or target.suffix != ".mp4" or not target.is_file():
+                    return self.send_error(404)
+                return self._send_file(target, "video/mp4")
             if path.startswith("/media/"):
                 out_dir = resolve_dir(SETTINGS, "output_dir").resolve()
                 target = (out_dir / unquote(path[len("/media/"):])).resolve()
@@ -226,6 +253,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True})
             if path == "/api/open-music":
                 os.startfile(resolve_dir(SETTINGS, "music_dir"))  # noqa: S606
+                return self._send_json({"ok": True})
+            if path == "/api/lab/curves":
+                return self._send_json(lab.curves_payload(_kills(), body))
+            if path == "/api/lab/render":
+                return self._send_json({"job_id": LAB.start(_kills(), body, SETTINGS)})
+            if path.startswith("/api/lab/jobs/") and path.endswith("/cancel"):
+                LAB.cancel(path.split("/")[4])
+                return self._send_json({"ok": True})
+            if path == "/api/lab/presets":
+                try:
+                    return self._send_json(lab.save_preset(body.get("name", ""), body.get("description", ""),
+                                                           body.get("base", "aggressive_velocity"),
+                                                           body.get("overrides") or {},
+                                                           overwrite=bool(body.get("overwrite"))))
+                except FileExistsError as exc:
+                    return self._send_json({"error": str(exc), "exists": True}, 409)
+            if path == "/api/lab/presets/delete":
+                lab.delete_preset(body.get("id", ""))
                 return self._send_json({"ok": True})
             if path == "/api/cache/clear":
                 return self._send_json({"freed_mb": render.clear_cache(SETTINGS)})

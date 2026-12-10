@@ -9,12 +9,13 @@
 <body>
 <header>
   <div class="brand"><span class="logo">R6</span> Montage Generator</div>
+  <nav class="seg tabs" id="tabs"><button data-tab="montage" class="on">Montage</button><button data-tab="lab">Effect Lab</button></nav>
   <div class="lib" id="lib">Reading Medal library…</div>
   <button class="ghost" id="syncBtn" title="Re-read the newest Medal database">Sync Medal</button>
 </header>
 <div id="doctor" class="banner hidden"></div>
 
-<main>
+<main id="montageView">
   <section class="panel settings">
     <h2>1 · Music</h2>
     <div class="row">
@@ -96,6 +97,73 @@
     <div id="outputs" class="outputs"></div>
   </section>
 </main>
+
+<main id="labView" class="hidden lab">
+  <section class="panel settings">
+    <h2>Kill</h2>
+    <label>Clip and kill <select id="labShot"><option value="">Loading…</option></select></label>
+    <label id="labKillWrap" class="hidden">Preview which kill of this multikill
+      <select id="labKill"></select></label>
+    <h2>Start from preset</h2>
+    <div class="row"><select id="labBase"></select>
+      <button class="ghost small" id="labReset" title="Discard your changes to this preset">Reset</button></div>
+    <h2>Situation</h2>
+    <div class="grid2">
+      <label>Music energy at the kill <span id="labEnergyVal">0.80</span>
+        <input type="range" id="labEnergy" min="0" max="1" step="0.05" value="0.8"></label>
+      <label>Song tempo for beat pulses (BPM)
+        <input type="text" id="labBpm" value="140" inputmode="decimal"></label>
+      <label class="check"><input type="checkbox" id="labDrop"> Kill lands on a drop</label>
+      <label class="check"><input type="checkbox" id="labAudio" checked> Game audio</label>
+    </div>
+    <p class="muted small">Effects fire only when a kill is strong enough. Energy, drops, streak and headshots
+      make a kill stronger, so try a few situations before saving.</p>
+    <h2>Effects</h2>
+    <div id="labCards" class="labcards"></div>
+    <h2>Save as custom preset</h2>
+    <div class="grid2">
+      <label>Name <input type="text" id="labName" maxlength="40" placeholder="e.g. My Velocity"></label>
+      <label>Description <input type="text" id="labDesc" maxlength="200" placeholder="optional"></label>
+    </div>
+    <div class="actions"><button class="primary" id="labSave">Save preset</button></div>
+    <p class="muted small" id="labSaveMsg"></p>
+  </section>
+
+  <section class="panel output">
+    <div class="outhead labhead"><h2>Timing curves</h2>
+      <div class="chips" id="labLegend"></div></div>
+    <canvas id="labGraph" height="220"></canvas>
+    <div class="small muted" id="labHits"></div>
+    <div class="actions">
+      <select id="labQuality" title="Preview resolution"><option value="preview">720p preview</option>
+        <option value="final">1080p, final quality</option></select>
+      <button class="primary" id="labRender">Render preview</button>
+    </div>
+    <div id="labJob" class="job hidden">
+      <div class="jobhead"><span id="labStage">Queued</span><span id="labPct">0%</span>
+        <button class="ghost small" id="labCancel">Cancel</button></div>
+      <div class="bar"><div id="labBar" class="fill"></div></div>
+    </div>
+    <div id="labCompare" class="hidden">
+      <div class="seg compare-mode" id="labMode">
+        <button data-m="wipe" class="on">Wipe</button><button data-m="side">Side by side</button>
+        <button data-m="after">Edited only</button></div>
+      <div class="cmp wipe" id="labStage2">
+        <div class="vid"><video id="labBefore" muted playsinline preload="auto"></video><span class="tag">Original</span></div>
+        <div class="vid after" id="labAfterWrap"><video id="labAfter" playsinline preload="auto"></video><span class="tag">Edited</span></div>
+        <input type="range" id="labWipe" min="0" max="100" step="0.5" value="50" title="Drag to compare">
+      </div>
+      <div class="row cmpctl">
+        <button id="labPlay">▶ Play</button>
+        <button class="ghost" id="labStep" title="Next frame">Frame ▸</button>
+        <button class="ghost" id="labSlow" title="Playback speed">1×</button>
+        <input type="range" id="labSeek" min="0" max="1000" value="0">
+        <span class="small muted" id="labTime">0.00 s</span>
+      </div>
+    </div>
+  </section>
+</main>
 <script src="/app.js"></script>
+<script src="/lab.js"></script>
 </body>
 </html>
