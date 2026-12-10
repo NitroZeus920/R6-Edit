@@ -320,6 +320,8 @@ def serve(open_browser: bool = True):
         return
     url = f"http://127.0.0.1:{port}/"
     print(f"R6 Montage Generator running at {url}  (close this window to stop)", flush=True)
+    # Keep rendered intermediates under the cache limit (settings.json: cache_limit_gb).
+    threading.Thread(target=lambda: render.prune_cache(SETTINGS, min_age_s=0), daemon=True).start()
     if open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

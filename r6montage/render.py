@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -299,6 +300,7 @@ def render_segment(seg, *, opts: RenderOptions, preset: dict, tl: Timeline, enco
     key = hashlib.sha1(json.dumps(spec, sort_keys=True, default=str).encode()).hexdigest()[:20]
     vid, wav = work / f"seg_{key}.mp4", work / f"seg_{key}.wav"
     if vid.is_file() and wav.is_file() and vid.stat().st_size > 0:
+        touch(vid, wav)
         return vid, wav
     if preset.get("engine") == "v2":
         from .fx import processor
@@ -612,6 +614,12 @@ def render(opts: RenderOptions, progress: Progress | None = None, settings: dict
     out_file.with_suffix(".json").write_text(json.dumps(sidecar, indent=1, default=str), encoding="utf-8")
     if opts.mode == "final" and report["ok"]:
         history.record(str(out_file), tl.kill_ids(), settings)
+    try:
+        freed = prune_cache(settings)
+        if freed:
+            progress.log(f"Cache cleanup: deleted {freed:.0f} MB of old intermediates")
+    except OSError as exc:   # never fail a finished render over housekeeping
+        progress.log(f"Cache cleanup skipped: {exc}")
     progress.set("validate", 1.0, "Valid output" if report["ok"] else f"Validation problems: {report['problems']}")
     progress.stage = "done"
     return sidecar
@@ -632,12 +640,59 @@ def list_outputs(settings: dict | None = None) -> list[dict]:
     return items
 
 
+# Rendered intermediates: safe to delete, re-created on demand. Medal data, probes, music analysis
+# and the clip history live in other cache folders and are never touched.
+INTERMEDIATES = (("segments",), ("overlays",), ("lab", "previews"), ("audio_preview",))
+
+
+def touch(*paths: Path) -> None:
+    """Mark cached files as just used, so size-limited cleanup keeps them longest."""
+    now = time.time()
+    for p in paths:
+        try:
+            os.utime(p, (now, now))
+        except OSError:
+            pass
+
+
+def prune_cache(settings: dict | None = None, limit_mb: float | None = None, min_age_s: float = 900) -> float:
+    """Delete the least recently used intermediates until they fit the cache limit. Returns MB freed.
+
+    Files written or reused in the last `min_age_s` are kept even above the limit: another render or
+    an Effect Lab preview may still be using them."""
+    settings = settings or load_settings()
+    if limit_mb is None:
+        limit_mb = float(settings.get("cache_limit_gb", 2.0)) * 1000
+    files = []
+    for parts in INTERMEDIATES:
+        for f in cache_dir(settings, *parts).rglob("*"):
+            try:
+                if f.is_file():
+                    st = f.stat()
+                    files.append((st.st_mtime, st.st_size, f))
+            except OSError:
+                continue
+    total = sum(size for _, size, _ in files)
+    budget = max(limit_mb, 0) * 1e6
+    cutoff = time.time() - min_age_s
+    freed = 0
+    for mtime, size, f in sorted(files, key=lambda x: x[0]):
+        if total - freed <= budget or mtime > cutoff:
+            break
+        try:
+            f.unlink()
+            freed += size
+        except OSError:      # in use (Windows) or already gone
+            continue
+    return round(freed / 1e6, 1)
+
+
 def clear_cache(settings: dict | None = None) -> float:
-    """Delete rendered intermediates (segments, overlays). Returns MB freed. Medal data is untouched."""
+    """Delete all rendered intermediates. Returns MB freed. Medal data and the clip history are untouched."""
     settings = settings or load_settings()
     freed = 0
-    for sub in ("segments", "overlays"):
-        folder = cache_dir(settings, sub)
+    for parts in INTERMEDIATES:
+        folder = cache_dir(settings, *parts)
         for f in folder.rglob("*"):
             if f.is_file():
                 freed += f.stat().st_size

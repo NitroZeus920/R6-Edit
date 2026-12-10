@@ -340,6 +340,7 @@ def render_preview(kills: list, req: dict, settings: dict, *, before: bool = Fal
     encoder = tools.pick_encoder(settings.get("encoder", "auto"))
     out = out_dir / f"{'before' if before else 'after'}_{_key(spec, preset, seg, audio_inputs, encoder, before)}.mp4"
     if out.is_file():
+        render.touch(out)
         return out
     w, h = PREVIEW_SIZE[spec["quality"]]
     tmp_v, tmp_a = out_dir / (out.stem + ".v.mp4"), out_dir / (out.stem + ".wav")
@@ -360,6 +361,10 @@ def render_preview(kills: list, req: dict, settings: dict, *, before: bool = Fal
     finally:
         for f in (tmp_v, tmp_a, out_dir / (tmp_v.stem + ".v2.txt")):
             f.unlink(missing_ok=True)
+    try:
+        render.prune_cache(settings)
+    except OSError:
+        pass
     return out
 
 

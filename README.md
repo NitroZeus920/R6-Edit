@@ -222,7 +222,7 @@ other sites. HyperFrames telemetry and update checks are switched off (`HYPERFRA
 | `export_r6_clips.py` | standalone Medal → JSON exporter |
 | `tools/make_test_track.py` | synthetic song with known tempo and drop, for testing |
 | `tests/` | `.venv\Scripts\python.exe -m pytest tests` |
-| `cache/` | safe to delete (or **Clear cache**); rebuilt automatically |
+| `cache/` | safe to delete (or **Clear cache**); rebuilt automatically. Rendered intermediates (shots, graphics, Effect Lab previews) are kept under `cache_limit_gb` in `config/settings.json` (default 2 GB): after every render and at startup the least recently used ones are deleted |
 | `output/` | your montages |
 
 ## Troubleshooting

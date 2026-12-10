@@ -26,6 +26,7 @@ DEFAULT_SETTINGS = {
     "kill_time_offset_s": 0.0,
     "history_recent_montages": 3,
     "font_file": "C:/Windows/Fonts/arialbd.ttf",
+    "cache_limit_gb": 2.0,   # rendered intermediates above this are deleted, least recently used first
 }
 
 
