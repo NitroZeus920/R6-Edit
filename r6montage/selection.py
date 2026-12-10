@@ -57,6 +57,7 @@ class Shot:
             "kills_meta": [{"kill_id": k.kill_id, "streak": k.streak, "headshot": k.headshot, "label": k.label}
                            for k in self.kills],
             "clip_duration": self.clip_duration,
+            'approximate': any(k.source_for(self.clip_id).approximate for k in self.kills),
         }
 
 
@@ -158,7 +159,7 @@ def estimate_shot_seconds(shot: Shot, preset: dict) -> float:
 
 
 def select_groups(kills: list[Kill], preset: dict, target_s: float, used: dict[str, int] | None = None,
-                  avoid_used: bool = False) -> list[Group]:
+                  avoid_used: bool = False, seed: int = 0) -> list[Group]:
     """Greedy pick by score with diversity penalties, until the montage length is covered."""
     sel, cfg = preset["selection"], preset["scoring"]
     shots = build_shots(kills, sel["cluster_gap_s"])
@@ -211,7 +212,11 @@ def select_groups(kills: list[Kill], preset: dict, target_s: float, used: dict[s
             penalty += cfg["map_repeat_penalty"] * map_count.get(a.map, 0)
             # Two separate shots from the same round are allowed but discouraged.
             penalty += 15 if any(s.play_id in used_plays for s in g.shots) else 0
-            return g.score - penalty
+            from .composition import unit_random
+            variation = preset.get('composition', {}).get('variation', 0.)
+            # Bounded variation: ranking remains driven by the play, never arbitrary shuffling.
+            jitter = (unit_random(seed, g.shots[0].shot_id) - .5) * 2 * variation * max(g.score, 10)
+            return g.score - penalty + jitter
         remaining.sort(key=lambda g: (adjusted(g), -g.shots[0].epoch_ms), reverse=True)
         g = remaining.pop(0)
         chosen.append(g)

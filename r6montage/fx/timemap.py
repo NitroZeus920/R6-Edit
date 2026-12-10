@@ -41,6 +41,8 @@ class TimeMap:
 
     def output_time_of(self, src_t: float) -> float | None:
         """First output time showing source time src_t (None if never shown)."""
+        if src_t < self.s[0] - 1e-9:
+            return None
         idx = np.searchsorted(self.s, src_t - 1e-9)
         if idx >= len(self.s):
             return None

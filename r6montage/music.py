@@ -12,7 +12,7 @@ import numpy as np
 from . import tools
 from .config import cache_dir, load_settings
 
-ANALYSIS_VERSION = 8
+ANALYSIS_VERSION = 9
 ONSET_LATENCY_S = 0.022
 SR = 22050
 HOP = 512
@@ -104,6 +104,10 @@ def analyze_signal(y: np.ndarray, sr: int) -> dict:
     import librosa  # imported lazily: it is slow to import
 
     duration = len(y) / sr
+    if duration < .5 or not np.isfinite(y).all():
+        raise ValueError('Choose a finite audio track at least half a second long.')
+    if float(np.max(np.abs(y))) < 1e-5 or float(np.sqrt(np.mean(y.astype(np.float64) ** 2))) < 1e-6:
+        raise ValueError('The selected audio is silent; there are no musical beats to synchronize.')
     onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP, aggregate=np.median)
     _, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=HOP, tightness=120)
     beats = librosa.frames_to_time(beat_frames, sr=sr, hop_length=HOP)
@@ -212,7 +216,8 @@ def analyze_signal(y: np.ndarray, sr: int) -> dict:
 
     beat_energy = [round(at(energy, t), 3) for t in beats]
     curve_t = np.arange(0, duration, 0.25)
-    return {
+    bass_energy = _normalise(low)
+    result = {
         "version": ANALYSIS_VERSION,
         "duration": round(duration, 3),
         "bpm": round(bpm, 2),
@@ -222,7 +227,22 @@ def analyze_signal(y: np.ndarray, sr: int) -> dict:
         "beat_energy": beat_energy,
         "energy_curve": [round(at(energy, t), 3) for t in curve_t],
         "energy_curve_step": 0.25,
+        "bass_curve": [round(at(bass_energy, t), 3) for t in curve_t],
+        "beat_strength": [round(min(1., .55 * local_peak(onset_norm, t + ONSET_LATENCY_S)[1]
+                                   + .45 * local_peak(low_norm, t + ONSET_LATENCY_S)[1]), 3) for t in beats],
     }
+    from scipy.signal import find_peaks
+    from . import composition
+    result['transients'] = [round(max(float(frame_times[i]) - ONSET_LATENCY_S, 0), 4)
+                            for i in find_peaks(onset_norm, height=.35, distance=max(int(fps * .08), 1))[0]]
+    result['bass_impacts'] = [round(max(float(frame_times[i]) - ONSET_LATENCY_S, 0), 4)
+                              for i in find_peaks(low_norm, height=.3, distance=max(int(fps * .15), 1))[0]]
+    rhythmic = float(np.mean(result['beat_strength'])) if len(beats) else 0.
+    result['confidence'] = round(float(np.clip(rhythmic * 1.8, 0, 1)), 3)
+    result['warnings'] = ([] if result['confidence'] >= .35 else
+                          ['Weak rhythmic evidence: beat and section estimates need listening review.'])
+    result['sections'] = composition.sections(result)
+    return result
 
 
 def main_drop(analysis: dict) -> float | None:

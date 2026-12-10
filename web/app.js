@@ -9,6 +9,7 @@ const EFFECT_LABELS = {
 };
 const STREAK = { 1: "Kill", 2: "Double", 3: "3K", 4: "4K", 5: "ACE" };
 let state = null, preset = null, orientation = "horizontal", currentJob = null, pollTimer = null;
+let musicRequest = 0;
 const store = {
   get(k, d) { try { const v = localStorage.getItem("r6m_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem("r6m_" + k, JSON.stringify(v)); } catch { /* private mode */ } },
@@ -52,7 +53,7 @@ async function init() {
   for (const id of ["duration", "resolution", "fps", "min_kills", "vertical_mode"]) {
     const saved = store.get(id, null);
     if (saved !== null) $(id).value = saved;
-    $(id).addEventListener("change", () => { store.set(id, $(id).value); updateNotes(); });
+    $(id).addEventListener("change", () => { store.set(id, $(id).value); updateNotes(); if (id === 'duration') analyzeMusic(); });
   }
   $("duration").addEventListener("input", updateNotes);
   setOrientation(store.get("orientation", "horizontal"));
@@ -60,14 +61,20 @@ async function init() {
   updateNotes();
   loadLibrary(false);
   loadOutputs();
+  $('seed').value = store.get('seed', 0);
+  $('intensity').value = store.get('intensity', 1);
+  $('intensityValue').textContent = Math.round(+$('intensity').value * 100) + '%';
+  // Recommendations must use restored controls, not the HTML defaults.
+  if ($('music').value) analyzeMusic();
 }
 
 function buildPresetGrid() {
   $("presets").innerHTML = "";
+  $('legacyPresets').innerHTML = '';
   const presetIds = Object.keys(state.presets);
   for (const id of presetIds) {
     const p = state.presets[id];
-    $("presets").append(el("div", { class: "preset" + (p.custom ? " custom" : ""), "data-id": id,
+    $(p.featured || p.custom ? 'presets' : 'legacyPresets').append(el("button", { type: 'button', class: "preset" + (p.custom ? " custom" : ""), "data-id": id,
       onclick: () => selectPreset(id) }, el("b", {}, p.name + (p.custom ? " ★" : "")), el("span", {}, p.description)));
   }
   selectPreset(presetIds.includes(store.get("preset")) ? store.get("preset") : presetIds[0]);
@@ -100,6 +107,7 @@ function fillMusic(selected) {
 }
 
 async function analyzeMusic() {
+  const generation = ++musicRequest;
   const path = $("music").value;
   store.set("music", path);
   const info = $("musicInfo");
@@ -108,11 +116,18 @@ async function analyzeMusic() {
   if (!path) { info.textContent = "Choose a song."; return; }
   info.textContent = "Analysing beats…";
   try {
-    const a = await api("/api/music/analyze", { path });
+    const a = await api("/api/music/analyze", { path, duration: +$('duration').value, preset });
+    if (generation !== musicRequest) return;
     info.innerHTML = `<b>${a.bpm.toFixed(1)} BPM</b> · ${a.beats} beats · ${fmt(a.duration)} · ` +
       (a.drops.length ? `drop${a.drops.length > 1 ? "s" : ""} at ${a.drops.map((d) => fmt(d.time)).join(", ")}` : "no clear drop");
+    if (a.warnings && a.warnings.length) info.append(' · ' + a.warnings.join(' '));
+    const section = $('musicSection'), selected = section.value;
+    section.innerHTML = '';
+    section.append(el('option', {value:''}, 'Automatically choose the best section'));
+    for (const w of a.windows || []) section.append(el('option', {value:String(w.start)}, `${fmt(w.start)}–${fmt(w.end)} · ${w.reason}`));
+    if ([...section.options].some(o => o.value === selected)) section.value = selected;
     drawEnergy(a);
-  } catch (e) { info.textContent = "Could not analyse: " + e.message; }
+  } catch (e) { if (generation === musicRequest) info.textContent = "Could not analyse: " + e.message; }
 }
 
 function drawEnergy(a) {
@@ -129,7 +144,11 @@ function drawEnergy(a) {
 
 function selectPreset(id) {
   preset = id; store.set("preset", id);
-  for (const p of document.querySelectorAll(".preset")) p.classList.toggle("on", p.dataset.id === id);
+  if (!state.presets[id].featured && !state.presets[id].custom) $('legacyPresets').parentElement.open = true;
+  for (const p of document.querySelectorAll(".preset")) {
+    p.classList.toggle("on", p.dataset.id === id);
+    p.setAttribute('aria-pressed', String(p.dataset.id === id));
+  }
   const fx = $("effects"); fx.innerHTML = "";
   const saved = store.get("fx_" + id, {});
   for (const k of state.effects) {
@@ -139,6 +158,7 @@ function selectPreset(id) {
     box.onchange = () => { const s = store.get("fx_" + id, {}); s[k] = box.checked; store.set("fx_" + id, s); };
     fx.append(el("label", {}, box, EFFECT_LABELS[k] || k));
   }
+  if ($('music').value) analyzeMusic();
 }
 
 function setOrientation(v) {
@@ -186,6 +206,8 @@ function options(mode) {
     date_from: $("date_from").value || null, date_to: $("date_to").value || null,
     operators: checked("operators"), maps: checked("maps"), effects, audio, mode,
     avoid_used: $("avoid_used").checked, title: $("title").value.trim(), vertical_mode: $("vertical_mode").value,
+    seed: +$('seed').value, intensity: +$('intensity').value,
+    music_start: $('musicSection').value === '' ? null : +$('musicSection').value,
   };
 }
 
@@ -194,7 +216,7 @@ async function showPlan() {
   const view = $("planView");
   view.classList.remove("hidden"); view.textContent = "Planning…";
   try {
-    const p = await api("/api/plan", options("preview"));
+    const p = await api("/api/plan", options("final"));
     const rows = p.shots.map((s) => el("tr", {},
       el("td", {}, fmt(s.start)), el("td", {}, fmt(s.impact)),
       el("td", { class: "streak" + s.streak }, STREAK[s.streak] || s.streak),
@@ -203,7 +225,12 @@ async function showPlan() {
     view.innerHTML = "";
     view.append(el("div", { class: "small muted" },
       `${p.shots.length} shots · ${p.duration.toFixed(1)} s · music ${fmt(p.music.start)}–${fmt(p.music.end)} · ` +
-      `${p.kills_available} kills matched the filters` + (p.warnings.length ? " · ⚠ " + p.warnings.join(" ") : "")));
+      `${p.kills_available} kills matched the filters · ${p.fps} fps · seed ${p.structure?.seed ?? 0}` + (p.warnings.length ? " · ⚠ " + p.warnings.join(" ") : "")));
+    const sequence = el('div', {class:'sequence', 'aria-label':'Automatic clip sequence'});
+    for (const [i,s] of p.shots.entries()) sequence.append(el('div', {class:'sequence-card'},
+      el('b', {}, `${i+1} · ${STREAK[s.streak] || s.streak}`), el('span', {}, s.operator || 'Highlight'),
+      el('span', {}, `${fmt(s.start)}–${fmt(s.end)}`)));
+    view.append(sequence);
     view.append(el("table", { class: "plan" },
       el("tr", {}, ...["Cut", "Kill on beat", "Streak", "HS", "Operator", "Map", "Date", "In"].map((h) => el("th", {}, h))),
       ...rows));
@@ -293,6 +320,16 @@ $("syncBtn").onclick = () => loadLibrary(true);
 $("planBtn").onclick = showPlan;
 $("previewBtn").onclick = () => startRender("preview");
 $("finalBtn").onclick = () => startRender("final");
+$('intensity').oninput = () => {
+  $('intensityValue').textContent = Math.round(+$('intensity').value * 100) + '%';
+  store.set('intensity', +$('intensity').value);
+};
+$('seed').onchange = () => store.set('seed', +$('seed').value);
+$('variationBtn').onclick = () => {
+  $('seed').value = (Math.max(0, +$('seed').value || 0) + 1) % 2147483648;
+  store.set('seed', +$('seed').value);
+  showPlan();
+};
 $("cancelBtn").onclick = () => currentJob && api(`/api/jobs/${currentJob}/cancel`, {});
 $("openOutBtn").onclick = () => api("/api/open-output", {});
 $("clearCacheBtn").onclick = async () => { const r = await api("/api/cache/clear", {}); alert(`Freed ${r.freed_mb} MB of cache.`); };

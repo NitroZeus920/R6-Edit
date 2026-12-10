@@ -88,7 +88,12 @@ def plan_segment(seg, effects: dict, speed: dict, *, fps: int, src_w: int, src_h
         t = t_imp if anchor else tm.output_time_of(kt)
         if t is None:
             continue
-        src_ev = min(seg.events, key=lambda e: abs(e["t"] - t)) if seg.events else {}
+        km = (seg.shot.get('kills_meta') or [])
+        meta = km[j] if j < len(km) else {}
+        src_ev = next((e for e in seg.events if meta.get('kill_id') and e.get('kill_id') == meta['kill_id']), None)
+        if src_ev is None:
+            src_ev = next((e for e in seg.events if e.get('anchor') == anchor), {})
+        src_ev = {**src_ev, **{k:meta[k] for k in ('streak', 'headshot') if k in meta}}
         events.append({**src_ev, "t": float(t), "anchor": anchor})
     if not events:
         events = [dict(e) for e in metas.values()]

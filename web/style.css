@@ -41,6 +41,11 @@ button.icon { padding: 6px 10px; }
 .presets { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .preset { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; cursor: pointer; background: #10141c; }
 .preset b { display: block; margin-bottom: 2px; }
+.preset { text-align: left; width: 100%; }
+.sequence { display: flex; gap: 8px; overflow-x: auto; padding: 12px 0; }
+.sequence-card { min-width: 120px; padding: 10px; background: #10141c; border: 1px solid var(--line); border-radius: 8px; }
+.sequence-card span { display: block; font-size: 12px; color: var(--muted); }
+input[type=number] { background: #0f1219; color: var(--text); border: 1px solid var(--line); padding: 7px; border-radius: 6px; }
 .preset span { color: var(--muted); font-size: 12px; }
 .preset.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }

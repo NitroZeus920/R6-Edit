@@ -1,0 +1,13 @@
+{
+  "extends": "minimal_beat_sync",
+  "name": "Competitive Highlights",
+  "description": "Real-time multi-kill stories, chronological plays, natural colour and prominent game audio. No artificial camera movement, flash or freeze; music provides the rhythm.",
+  "featured": 4,
+  "composition": {"climax_fraction": 0.45, "opening_context_s": 1.1, "variation": 0.15, "fade_in_s": 0, "fade_out_s": 0.25},
+  "selection": {"cluster_gap_s": 4.0, "story_min_streak": 3, "max_shots_per_play": 4, "order": "chronological"},
+  "scoring": {"headshot": 12, "fast_kill_bonus": 20, "operator_repeat_penalty": 10},
+  "pacing": {"context_pre_s": 1.6, "context_post_s": 0.85, "min_shot_s": 1.8, "max_shot_s": 5.0, "cut_on_low_energy": "downbeat", "cut_on_high_energy": "beat"},
+  "effects": {"freeze": {"enabled": false}, "grain": {"enabled": false}, "letterbox": {"enabled": false}},
+  "grade": {"contrast": 1.025, "saturation": 1.025, "sharpen": 0.12},
+  "audio": {"music_gain_db": -3, "game_gain_db": 0, "kill_boost_db": 1.5, "duck_db": 5, "fade_out_s": 0.4}
+}

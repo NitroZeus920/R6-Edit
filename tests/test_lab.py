@@ -8,6 +8,7 @@ import pytest
 from r6montage import config, lab
 from r6montage.fx import processor
 from r6montage.selection import Shot
+from r6montage.library import Source
 
 FPS = 30
 
@@ -20,6 +21,9 @@ class K:
     @property
     def date(self):
         return "2026-12-01"
+
+    def source_for(self, clip_id):
+        return Source(clip_id, 'x.mp4', 12., False, 30.)
 
 
 def shot(kill_times=(12.0,), clip=30.0, streak=1):

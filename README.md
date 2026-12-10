@@ -76,6 +76,27 @@ The **Effect Lab** tab tunes effects on a single kill before you commit to a who
 
 ## Presets
 
+V3 adds four featured styles while retaining the previous presets:
+
+| Style | Composition and treatment |
+| --- | --- |
+| Clean Velocity | Short opening, musical climax, brief smooth speed changes and restrained impacts. |
+| Impact Phonk | Bass-led pacing, shorter clips, alternating accent combinations and sparse strong transitions. |
+| Dark Cinematic | Longer connected plays, gentle camera drift, restrained bloom and a longer ending. |
+| Competitive Highlights | Chronological multi-kill plays, real-time speed, natural colour and prominent game audio. |
+
+**Song section** offers locally ranked music windows. **Variation seed** reproduces a plan
+with the same inputs and clip history; **New variation** changes the seed. **Effect intensity**
+scales camera, lighting and velocity treatment; zero keeps playback at real time.
+The CLI also accepts `--seed 7 --intensity 0.8 --music-start 25.7`.
+
+Local real-footage comparisons are available at <http://127.0.0.1:8765/samples> after
+running the sample tools. See `docs/v3_progress.md` and `docs/v3_references.md` for evidence,
+limitations and the remaining milestones. These additions do not yet implement hybrid/custom
+selection, generic game imports, online music discovery or partial regeneration.
+
+Previous styles:
+
 | Preset | Pacing and motion | Effects (fire only when a kill is strong enough) | Look |
 | --- | --- | --- | --- |
 | Aggressive Velocity | beat cuts, 1.9× → 0.3× cubic ramps | zoom punch + kick on most kills; rotation and colour split only on big multikills; beat pulses on loud beats | punchy grade, flash/whip transitions |

@@ -20,7 +20,7 @@ from . import audio_mix, effects, history, library, media, medal, music, overlay
 from .config import cache_dir, deep_merge, load_preset, load_settings, resolve_dir
 from .timeline import Timeline, build_timeline
 
-PIPELINE_VERSION = 6
+PIPELINE_VERSION = 7
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440)}
 EFFECT_KEYS = ["speed_ramp", "shake", "zoom", "flash", "motion_blur", "freeze", "rotation", "chromatic", "bloom",
                "beat_pulse", "transitions", "color_grade", "beat_sync", "overlays", "letterbox", "grain"]
@@ -33,7 +33,7 @@ class Cancelled(Exception):
 @dataclass
 class RenderOptions:
     music_path: str
-    preset: str = "aggressive_velocity"
+    preset: str = "clean_velocity"
     duration: float = 45.0
     orientation: str = "horizontal"        # horizontal | vertical
     resolution: str = "1080p"
@@ -51,10 +51,17 @@ class RenderOptions:
     vertical_mode: str = "fit_blur"         # fit_blur | crop
     music_start: float | None = None
     encoder: str | None = None              # auto | amf | cpu (None = settings)
+    seed: int = 0
+    intensity: float = 1.0
 
     @classmethod
     def from_dict(cls, d: dict) -> "RenderOptions":
         known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        if not isinstance(known.get('seed', 0), int) or not 0 <= known.get('seed', 0) <= 2**31 - 1:
+            raise ValueError('Variation seed must be an integer between 0 and 2147483647.')
+        intensity = known.get('intensity', 1.)
+        if not isinstance(intensity, (float, int)) or not np.isfinite(intensity) or not 0 <= intensity <= 1.5:
+            raise ValueError('Effect intensity must be between 0 and 1.5.')
         return cls(**known)
 
 
@@ -106,6 +113,21 @@ def effective_preset(opts: RenderOptions) -> dict:
     preset["effects"] = deep_merge(preset["effects"], toggles)
     if opts.effects.get("speed_ramp") is False:
         preset["speed"]["enabled"] = False
+    d = preset['effects'].setdefault('director', {})
+    d['intensity'] = d.get('intensity', 1.) * opts.intensity
+    speed = preset['speed']
+    speed['ramp_up_speed'] = 1 + (speed['ramp_up_speed'] - 1) * opts.intensity
+    speed['slow_speed'] = max(.25, 1 - (1 - speed['slow_speed']) * opts.intensity)
+    for key, fields in {'freeze':('duration_s','push_zoom','desaturate','flash_stops'),
+                        'beat_pulse':('amount',), 'zoom':('drift',)}.items():
+        for field in fields:
+            if field in preset['effects'].get(key, {}):
+                preset['effects'][key][field] *= opts.intensity
+    if opts.intensity == 0:
+        speed['enabled'] = False
+        preset['effects']['speed_ramp']['enabled'] = False
+        for key in ('shake', 'zoom', 'flash', 'freeze', 'rotation', 'chromatic', 'bloom', 'beat_pulse', 'motion_blur'):
+            preset['effects'].setdefault(key, {})['enabled'] = False
     return preset
 
 
@@ -138,10 +160,14 @@ def plan(opts: RenderOptions, progress: Progress | None = None, settings: dict |
     if not pool:
         raise ValueError("No kills match the filters (date, operator, map, minimum kills).")
     used = history.recent_kill_ids(settings.get("history_recent_montages", 3), settings)
-    groups = selection.select_groups(pool, preset, opts.duration, used, avoid_used=opts.avoid_used)
+    groups = selection.select_groups(pool, preset, opts.duration, used if opts.avoid_used else {},
+                                     avoid_used=opts.avoid_used, seed=opts.seed)
     w, h, fps = output_size(opts)
     tl = build_timeline(groups, analysis, preset, target_s=opts.duration, fps=fps, width=w, height=h,
-                        music_start=opts.music_start)
+                        music_start=opts.music_start, seed=opts.seed)
+    annotate_music(tl, analysis)
+    for msg in analysis.get('warnings', []):
+        tl.warnings.append(msg)
     progress.set("plan", 1.0, f"{len(tl.segments)} shots, {tl.duration:.1f}s at {fps} fps, {w}x{h}")
     for wmsg in tl.warnings:
         progress.log("WARNING: " + wmsg)
@@ -201,14 +227,27 @@ def annotate_music(tl: Timeline, analysis: dict) -> None:
         return float(curve[i]) if curve else 0.5
 
     m0 = tl.music.get("start", 0.0)
+    from . import composition
+    profile = tl.structure.get('profile') or {}
+    seed = tl.structure.get('seed', 0)
     for seg in tl.segments:
         start = seg.start_frame / tl.fps
         for ev in seg.events:
             g = start + ev["t"]
             ev["energy"] = round(energy(m0 + g), 3)
             ev["drop"] = any(abs(g - d) <= 1.0 / tl.fps for d in tl.drops)
+            ev['accent'] = round(composition.beat_accent(analysis, m0 + g), 3)
+            ev['section'] = composition.section_at(analysis, m0 + g)
+            ev['seed'] = int(composition.unit_random(seed, seg.shot.get('shot_id', '') + str(ev['t'])) * 1_000_000)
+            ev['approximate'] = bool(seg.shot.get('approximate', False))
+            if profile:
+                # Section modulation is part of the finished plan, also visible in the Lab.
+                ev['effect_scale'] = .72 if ev['section'] in ('calm', 'release') else 1.
+                if ev['drop']:
+                    ev['effect_scale'] = 1.12
         dur = seg.frames / tl.fps
-        seg.beats = [(round(b - start, 4), round(energy(m0 + b), 3)) for b in tl.beats if 0 <= b - start <= dur]
+        seg.beats = [(round(b - start, 4), round(energy(m0 + b), 3)) for b in tl.beats if 0 <= b - start <= dur
+                     and (not profile or composition.beat_accent(analysis, m0 + b) >= .55)]
 
 
 def render_segment(seg, *, opts: RenderOptions, preset: dict, tl: Timeline, encoder: str, work: Path,
@@ -280,8 +319,14 @@ def assemble_graph(tl: Timeline, n_inputs: int, overlay_input: int | None, text_
         lines.append(f"{cur}[{overlay_input}:v]overlay=0:0:format=auto:eof_action=pass[ov]")
         cur = "[ov]"
     total = tl.duration
-    post = [f"fps={fps}", f"trim=end_frame={tl.duration_frames}", "setpts=N/{}/TB".format(fps),
-            "fade=t=in:st=0:d=0.25", f"fade=t=out:st={max(total - 0.6, 0):.3f}:d=0.6"]
+    profile = tl.structure.get('profile') or {}
+    fade_in = profile.get('fade_in_s', .25)
+    fade_out = min(profile.get('fade_out_s', .6), total / 3)
+    post = [f"fps={fps}", f"trim=end_frame={tl.duration_frames}", "setpts=N/{}/TB".format(fps)]
+    if fade_in > 0:
+        post.append(f'fade=t=in:st=0:d={fade_in}')
+    if fade_out > 0:
+        post.append(f'fade=t=out:st={max(total - fade_out, 0):.3f}:d={fade_out}')
     post += text_filters
     post.append("format=yuv420p")
     lines.append(f"{cur}{','.join(post)}[vout]")
@@ -357,7 +402,8 @@ def render(opts: RenderOptions, progress: Progress | None = None, settings: dict
                       "fade_in": int(round(seg.head / tl.fps * sr)), "fade_out": int(round(seg.tail / tl.fps * sr))})
     game = audio_mix.place_segments(parts, n)
     kill_times = [seg.start_frame / tl.fps + ev["t"] for seg in tl.segments for ev in seg.events]
-    mixed, audio_stats = audio_mix.mix(game, _music_samples(tl), kill_times, preset["audio"])
+    mixed, audio_stats = audio_mix.mix(game, _music_samples(tl), kill_times, preset["audio"],
+                                      music_fade_out_s=preset['audio'].get('fade_out_s', 1.2))
     out_dir = resolve_dir(settings, "output_dir")
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     name = f"{stamp}_{opts.preset}_{opts.orientation}_{'preview' if opts.mode == 'preview' else tl.height}"
@@ -435,9 +481,11 @@ def render(opts: RenderOptions, progress: Progress | None = None, settings: dict
         "encoder": encoder, "render_seconds": round(time.time() - t_start, 1), "validation": report,
         "audio": audio_stats, "music": tl.music, "duration": tl.duration, "fps": tl.fps,
         "size": [tl.width, tl.height], "warnings": tl.warnings,
+        'structure': tl.structure,
         "shots": [{"cut_in": s.cut_in, "cut_out": s.cut_out, "impact": s.impact_frame,
                    "transition": s.transition_in["type"], **{k: s.shot[k] for k in
-                   ("kill_ids", "streak", "headshots", "operator", "map", "date", "score")}}
+                   ("kill_ids", "streak", "headshots", "operator", "map", "date", "score")},
+                   'events': s.events}
                   for s in tl.segments],
     }
     out_file.with_suffix(".json").write_text(json.dumps(sidecar, indent=1, default=str), encoding="utf-8")

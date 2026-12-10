@@ -19,7 +19,10 @@ from pathlib import Path
 
 def _add_render_args(p: argparse.ArgumentParser):
     p.add_argument("--music", required=True)
-    p.add_argument("--preset", default="aggressive_velocity")
+    p.add_argument("--preset", default="clean_velocity")
+    p.add_argument('--seed', type=int, default=0, help='repeatable variation seed')
+    p.add_argument('--intensity', type=float, default=1., help='overall effect intensity, 0 to 1.5')
+    p.add_argument('--music-start', type=float, default=None, help='song section start in seconds')
     p.add_argument("--duration", type=float, default=45)
     p.add_argument("--vertical", action="store_true")
     p.add_argument("--resolution", default="1080p", choices=["720p", "1080p", "1440p"])
@@ -48,6 +51,7 @@ def _options(a) -> "RenderOptions":
         effects={k: False for k in a.disable},
         audio={"game": not a.no_game_audio, "mic": a.mic, "discord": a.discord},
         mode="preview" if a.preview else "final", avoid_used=not a.allow_reuse, title=a.title, encoder=a.encoder,
+        seed=a.seed, intensity=a.intensity, music_start=a.music_start,
     )
 
 

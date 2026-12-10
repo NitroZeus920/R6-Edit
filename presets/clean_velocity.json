@@ -1,0 +1,22 @@
+{
+  "name": "Clean Velocity",
+  "description": "Readable action, short smooth speed changes and one precise impact accent. Strong opening, musical build and a decisive finish.",
+  "featured": 1,
+  "composition": {"climax_fraction": 0.5, "opening_context_s": 0.9, "variation": 0.18, "fade_in_s": 0.04, "fade_out_s": 0.3},
+  "selection": {"cluster_gap_s": 2.2, "story_min_streak": 4, "max_shots_per_play": 2},
+  "scoring": {"headshot": 10, "operator_repeat_penalty": 10, "map_repeat_penalty": 5},
+  "pacing": {"context_pre_s": 1.15, "context_post_s": 0.65, "min_shot_s": 1.4, "max_shot_s": 4.0, "cut_on_low_energy": "downbeat", "cut_on_high_energy": "beat"},
+  "speed": {"ramp_up_speed": 1.65, "ramp_up_s": 0.22, "slow_speed": 0.6, "slow_pre_s": 0.1, "slow_post_s": 0.16, "post_speed": 1.12, "ease": "sine", "ease_s": 0.2, "slowmo_mode": "nearest"},
+  "effects": {
+    "director": {"intensity": 0.92, "max_accents": 1, "accent_patterns": [["flash"]], "accent_cooldown_s": 1.5},
+    "zoom": {"amount": 0.055, "attack_s": 0.1, "release_s": 0.28, "peak_on_impact": true, "min_intensity": 0.42},
+    "shake": {"amplitude_px": 3, "kick_px": 3, "rotation_deg": 0.08, "duration_s": 0.2, "freq_hz": 3, "min_intensity": 0.82},
+    "flash": {"stops": 0.35, "attack_s": 0.06, "release_s": 0.1, "min_intensity": 0.85, "min_accent": 0.55, "peak_on_impact": true},
+    "motion_blur": {"shutter_deg": 135, "max_samples": 6},
+    "rotation": {"enabled": false}, "chromatic": {"enabled": false}, "freeze": {"enabled": false},
+    "beat_pulse": {"enabled": false}, "bloom": {"enabled": false}, "overlays": {"enabled": false},
+    "transitions": {"types": ["cut", "dissolve"], "duration_s": 0.12}
+  },
+  "grade": {"contrast": 1.06, "saturation": 1.04, "sharpen": 0.2},
+  "audio": {"game_gain_db": -3, "kill_boost_db": 3, "duck_db": 4, "fade_out_s": 0.5}
+}

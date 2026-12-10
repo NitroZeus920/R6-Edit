@@ -19,15 +19,20 @@
   <section class="panel settings">
     <h2>1 · Music</h2>
     <div class="row">
-      <select id="music"><option value="">Choose a song…</option></select>
+      <select id="music" aria-label="Music"><option value="">Choose a song…</option></select>
       <button class="ghost" id="browseBtn">Browse…</button>
       <button class="ghost icon" id="musicFolderBtn" title="Open the music folder">📁</button>
     </div>
     <div id="musicInfo" class="muted small">Put MP3 or WAV files in the music folder, or use Browse.</div>
     <canvas id="energy" height="48"></canvas>
+    <label>Song section <select id="musicSection"><option value="">Automatically choose the best section</option></select></label>
 
     <h2>2 · Preset</h2>
     <div id="presets" class="presets"></div>
+    <p class="muted small"><a href="/samples" target="_blank" rel="noopener">V3 video samples and before/after comparisons</a></p>
+    <details><summary>Previous styles</summary><div id="legacyPresets" class="presets"></div></details>
+    <label>Effect intensity <span id="intensityValue">100%</span>
+      <input id="intensity" type="range" min="0" max="1.5" step="0.05" value="1"></label>
 
     <h2>3 · Format</h2>
     <div class="grid2">
@@ -48,6 +53,9 @@
       <label>Title card (optional) <input type="text" id="title" maxlength="40" placeholder="e.g. SEASON HIGHLIGHTS"></label>
     </div>
     <p class="muted small" id="fpsNote"></p>
+    <div class="row"><label>Variation seed <input id="seed" type="number" min="0" max="2147483647" step="1" value="0"></label>
+      <button class="ghost" id="variationBtn">New variation</button></div>
+    <p class="muted small">The same inputs and seed reproduce the same plan. A new variation keeps the editing style.</p>
 
     <h2>4 · Clips</h2>
     <div class="grid2">

@@ -71,7 +71,7 @@ def list_presets() -> dict[str, dict]:
             presets[file.stem] = load_preset(file.stem)
         except (ValueError, FileNotFoundError, json.JSONDecodeError):
             continue   # a broken custom preset must not take the app down
-    return presets
+    return dict(sorted(presets.items(), key=lambda item: (item[1].get('featured', 100), item[0])))
 
 
 def _read_preset(preset_id: str) -> dict:

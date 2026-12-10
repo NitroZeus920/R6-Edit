@@ -29,6 +29,7 @@ class Hit:
     drop: bool
     approximate: bool
     seed: int
+    accent: float = 1.0
     fired: dict = field(default_factory=dict)   # effect -> scaled amount actually used
 
 
@@ -45,7 +46,7 @@ def hit_intensity(ev: dict, cfg: dict) -> float:
         base *= (1 - w / 2) + w * float(energy)
     if ev.get("drop"):
         base += d.get("drop_bonus", 0.25)
-    return float(np.clip(base * d.get("intensity", 1.0), 0.0, 1.4))
+    return float(np.clip(base * d.get("intensity", 1.0) * ev.get('effect_scale', 1.), 0.0, 1.4))
 
 
 def plan_hits(events: list[dict], cfg: dict) -> list[Hit]:
@@ -60,7 +61,8 @@ def plan_hits(events: list[dict], cfg: dict) -> list[Hit]:
         hits.append(Hit(t=float(ev["t"]), intensity=inten, streak=int(ev.get("streak", 1)),
                         anchor=bool(ev.get("anchor", True)), headshot=bool(ev.get("headshot")),
                         drop=bool(ev.get("drop")), approximate=bool(ev.get("approximate")),
-                        seed=1000 + 17 * i + int(ev["t"] * 1000) % 997))
+                        seed=ev.get('seed', 1000 + 17 * i + int(ev["t"] * 1000) % 997),
+                        accent=float(ev.get('accent', 1.))))
         last_t = ev["t"]
     return hits
 
@@ -74,6 +76,10 @@ def _active(effect: dict, hit: Hit) -> float:
     if hit.streak < effect.get("min_streak", 1):
         return 0.0
     if effect.get("anchor_only") and not hit.anchor:
+        return 0.0
+    if effect.get('drop_only') and not hit.drop:
+        return 0.0
+    if hit.accent < effect.get('min_accent', 0.):
         return 0.0
     scale = effect.get("intensity_scaling", 1.0)  # 0: fixed amount, 1: proportional to intensity
     return (1 - scale) + scale * hit.intensity
@@ -99,11 +105,32 @@ class ShotDirector:
         self.beats = beats or []
         self.beat_energy = beat_energy or [0.0] * len(self.beats)
         self.freezes = freezes or []
+        d = effects.get('director', {})
+        accent_names = {'rotation', 'flash', 'bloom', 'chromatic'}
+        last_accent = -1e9
         for h in self.hits:
             for name in ("zoom", "shake", "rotation", "flash", "bloom", "chromatic"):
                 amt = _active(effects.get(name, {}), h)
                 if amt:
                     h.fired[name] = round(amt, 3)
+            if 'max_accents' in d:
+                # Choose a coordinated motif, not a pile of every enabled effect. A drop may
+                # bypass the accent cooldown; it still respects the preset's visual budget.
+                candidates = [name for name in h.fired if name in accent_names]
+                patterns = d.get('accent_patterns') or [candidates]
+                pattern = patterns[h.seed % len(patterns)]
+                eligible = [name for name in pattern if name in candidates][:int(d['max_accents'])]
+                if not eligible and candidates and d['max_accents'] > 0:
+                    # Advanced Lab edits may enable an accent absent from the stock motif.
+                    # Honor that switch while retaining the same visual budget.
+                    eligible = candidates[:int(d['max_accents'])]
+                if h.t - last_accent < d.get('accent_cooldown_s', .9) and not h.drop:
+                    eligible = []
+                for name in candidates:
+                    if name not in eligible:
+                        del h.fired[name]
+                if eligible:
+                    last_accent = h.t
         self._zoom_margin_cache: tuple | None = None
 
     # ------------------------------------------------------------------ camera
@@ -122,13 +149,15 @@ class ShotDirector:
         for h in self.hits:
             if "zoom" in h.fired:
                 amt = z_cfg.get("amount", 0.1) * h.fired["zoom"]
+                attack = self._attack(z_cfg, h)
+                onset = h.t - attack * (1. if z_cfg.get('peak_on_impact') else .5)
                 if z_cfg.get("release", "exp") == "spring":
-                    env = curves.pulse(t, h.t - self._attack(z_cfg, h) * 0.5, self._attack(z_cfg, h),
+                    env = curves.pulse(t, onset, attack,
                                        z_cfg.get("release_s", 0.45), z_cfg.get("attack_ease", "cubic_out"), "exp")
                     env = env + 0.12 * curves.damped_spring(t, h.t + self._attack(z_cfg, h),
                                                             z_cfg.get("spring_hz", 3.0), 0.35) * (t > h.t)
                 else:
-                    env = curves.pulse(t, h.t - self._attack(z_cfg, h) * 0.5, self._attack(z_cfg, h),
+                    env = curves.pulse(t, onset, attack,
                                        z_cfg.get("release_s", 0.45), z_cfg.get("attack_ease", "cubic_out"),
                                        z_cfg.get("release", "exp"))
                 zoom *= 1 + amt * env
@@ -161,10 +190,16 @@ class ShotDirector:
                 rot += amt * env
         bp = self.fx.get("beat_pulse", {})
         if bp.get("enabled"):
+            last_pulse = -1e9
             for b, e in zip(self.beats, self.beat_energy):
-                if e >= bp.get("min_energy", 0.7) and not any(abs(b - h.t) < 0.25 for h in self.hits):
+                if (e >= bp.get("min_energy", 0.7) and b - last_pulse >= bp.get('min_gap_s', 0.)
+                        and not any(abs(b - h.t) < 0.25 for h in self.hits)):
                     zoom *= 1 + bp.get("amount", 0.015) * e * curves.pulse(t, b - 0.02, 0.04,
                                                                            bp.get("release_s", 0.22), "sine", "exp")
+                    last_pulse = b
+        if z_cfg.get('enabled') and z_cfg.get('drift', 0):
+            # Return to neutral at each cut: a gentle composed move, not permanent overscan.
+            zoom *= 1 + z_cfg['drift'] * np.sin(np.clip(t / max(self.duration, .1), 0, 1) * np.pi) ** 2
         fz = self.fx.get("freeze", {})
         for a, b in self.freezes:
             push = fz.get("push_zoom", 0.0)
@@ -225,7 +260,9 @@ class ShotDirector:
         f_cfg, b_cfg, c_cfg = self.fx.get("flash", {}), self.fx.get("bloom", {}), self.fx.get("chromatic", {})
         for h in self.hits:
             if "flash" in h.fired:
-                env = curves.pulse(t, h.t - 0.5 / self.fps, f_cfg.get("attack_s", 1 / 30), f_cfg.get("release_s", 0.25),
+                attack = f_cfg.get('attack_s', 1 / 30)
+                onset = h.t - (attack if f_cfg.get('peak_on_impact') else .5 / self.fps)
+                env = curves.pulse(t, onset, attack, f_cfg.get("release_s", 0.25),
                                    "sine", f_cfg.get("release", "exp"))
                 exposure += f_cfg.get("stops", 1.0) * h.fired["flash"] * env
             if "bloom" in h.fired:

@@ -74,6 +74,7 @@ class Timeline:
     beats: list[float]
     drops: list[float]
     warnings: list[str] = field(default_factory=list)
+    structure: dict = field(default_factory=dict)
 
     @property
     def duration(self) -> float:
@@ -101,12 +102,20 @@ def _stable_pick(options: list[str], key: str) -> str:
     return options[h % len(options)]
 
 
-def music_window(analysis: dict, target_s: float, lead_s: float, start: float | None = None) -> tuple[float, float]:
+def music_window(analysis: dict, target_s: float, lead_s: float, start: float | None = None,
+                 profile: dict | None = None) -> tuple[float, float]:
     """Pick [start, end) of the song so the main drop arrives after a short lead-in."""
     from .music import main_drop
 
     dur = analysis["duration"]
     target = min(target_s, dur - 0.25)
+    if target <= 0 or dur < .5:
+        raise ValueError('The music window is too short.')
+    if start is not None and (not math.isfinite(start) or start < 0 or start >= dur - .5):
+        raise ValueError('Music start must fall inside the song, leaving at least half a second.')
+    if start is None and profile:
+        from .composition import suggest_windows
+        start = suggest_windows(analysis, target, profile, limit=1)[0]['start']
     downbeats = analysis["downbeats"] or analysis["beats"] or [0.0]
     if start is None:
         drop = main_drop(analysis)
@@ -154,7 +163,7 @@ class _Layout:
             return sorted(self.beats + mids)
         return self.beats
 
-    def speed_cfg(self, streak: int) -> dict:
+    def speed_cfg(self, streak: int, t: float | None = None) -> dict:
         s = self.p["speed"]
         fx = self.p["effects"]
         enabled = s.get("enabled", True) and fx["speed_ramp"].get("enabled", True)
@@ -162,14 +171,27 @@ class _Layout:
         f = freeze["duration_s"] if freeze.get("enabled") and streak >= freeze.get("min_streak", 3) else 0.0
         if not enabled:
             return {"pre": 1.0, "ru": 1.0, "R": 0.0, "ss": 1.0, "sp": 0.0, "so": 0.0, "post": 1.0, "f": f}
-        return {"pre": s["pre_speed"], "ru": s["ramp_up_speed"], "R": s["ramp_up_s"], "ss": s["slow_speed"],
-                "sp": s["slow_pre_s"], "so": s["slow_post_s"], "post": s["post_speed"], "f": f}
+        cfg = {"pre": s["pre_speed"], "ru": s["ramp_up_speed"], "R": s["ramp_up_s"], "ss": s["slow_speed"],
+               "sp": s["slow_pre_s"], "so": s["slow_post_s"], "post": s["post_speed"], "f": f}
+        if self.p.get('composition') and t is not None:
+            e = _energy_at(self.a, self.start + t)
+            # Keep deep slow motion brief in a busy passage; quieter music gets more breathing room.
+            length = .7 + .45 * (1 - e)
+            cfg['sp'] *= length
+            cfg['so'] *= length
+            cfg['ru'] = 1 + (cfg['ru'] - 1) * (.65 + .35 * e)
+        return cfg
 
-    def desired(self, shot: Shot) -> tuple[float, float, dict]:
+    def desired(self, shot: Shot, t: float | None = None) -> tuple[float, float, dict]:
         pc = self.p["pacing"]
-        cfg = self.speed_cfg(shot.streak)
+        cfg = self.speed_cfg(shot.streak, t)
         a, first = shot.anchor_time, shot.kill_times[0]
-        src_pre = (a - first) + pc["context_pre_s"]
+        context = pc['context_pre_s']
+        if self.p.get('composition') and t is not None:
+            context *= 1.15 - .3 * _energy_at(self.a, self.start + t)
+            if t < .1:
+                context = min(context, self.p['composition'].get('opening_context_s', 1.1))
+        src_pre = (a - first) + context
         src_post = pc["context_post_s"]
         normal_pre = max(src_pre - cfg["sp"] - cfg["R"] * cfg["ru"], 0)
         out_pre = normal_pre / cfg["pre"] + cfg["R"] + cfg["sp"] / cfg["ss"]
@@ -179,8 +201,11 @@ class _Layout:
     def place(self, shot: Shot, c: float, force_impact: float | None = None,
               must_end: bool = False) -> Segment | None:
         pc = self.p["pacing"]
-        out_pre, out_post, cfg = self.desired(shot)
+        out_pre, out_post, cfg = self.desired(shot, c)
         min_pre = cfg["sp"] / cfg["ss"] + cfg["R"] + 0.15
+        cluster_pre = max(shot.anchor_time - shot.kill_times[0] - cfg['sp'] - cfg['R'] * cfg['ru'], 0) / cfg['pre']
+        if self.p.get('composition'):
+            min_pre = max(min_pre, cluster_pre + cfg['R'] + cfg['sp'] / cfg['ss'] + .08)
         max_pre = out_pre * 1.6 + 0.4
         min_post = cfg["so"] / cfg["ss"] + cfg["f"] + 0.2
         if c + min_pre + min_post > self.D + 1e-6:
@@ -188,6 +213,9 @@ class _Layout:
             cfg = dict(cfg, f=0.0, sp=cfg["sp"] / 2, so=cfg["so"] / 2)
             out_pre, out_post = min(out_pre, (self.D - c) * 0.55), min(out_post, (self.D - c) * 0.45)
             min_pre = cfg["sp"] / cfg["ss"] + cfg["R"] + 0.15
+            if self.p.get('composition'):
+                cluster_pre = max(shot.anchor_time - shot.kill_times[0] - cfg['sp'] - cfg['R'] * cfg['ru'], 0) / cfg['pre']
+                min_pre = max(min_pre, cluster_pre + cfg['R'] + cfg['sp'] / cfg['ss'] + .08)
             min_post = cfg["so"] / cfg["ss"] + 0.2
             if c + min_pre + min_post > self.D + 1e-6:
                 return None
@@ -199,7 +227,12 @@ class _Layout:
         if force_impact is not None and c + min_pre <= force_impact <= force_max:
             impact = force_impact
         else:
-            cands = [b for b in self.beats if c + min_pre <= b <= min(c + max_pre, self.D - min_post)]
+            cands = [b for b in self.beats if self.beat_sync and c + min_pre <= b <= min(c + max_pre, self.D - min_post)]
+            if self.p.get('composition') and shot.streak >= 3 and cands:
+                from .composition import beat_accent
+                nearby = [b for b in cands if abs(b - target) <= 60 / self.a['bpm']]
+                if nearby:
+                    cands = sorted(nearby, key=lambda b: abs(b - target) - .18 * beat_accent(self.a, self.start + b))[:1]
             impact = min(cands, key=lambda b: abs(b - target)) if cands else min(target, self.D - min_post)
 
         # End cut: a grid point after the post-roll; drops always win as cut points.
@@ -228,6 +261,19 @@ class _Layout:
                       cut_in=cf, cut_out=ef, impact_frame=imf)
         seg.pieces = solve_pieces(shot.anchor_time, shot.clip_duration, (imf - cf) / self.fps,
                                   (ef - imf) / self.fps, cfg)
+        # A compact final slot may crop the first kill of a cluster. Its accounting must
+        # describe what is actually on screen, including usage history and headshot counts.
+        keep = [j for j, kt in enumerate(shot.kill_times) if _src_to_out(seg.pieces, kt) is not None]
+        if len(keep) != len(shot.kills):
+            from dataclasses import replace
+            from .selection import score_shot
+            shown = replace(shot, kills=[shot.kills[j] for j in keep], kill_times=[shot.kill_times[j] for j in keep])
+            if not shown.kills or shown.anchor is not shot.anchor:
+                return None
+            shown.shot_id = f'{shown.kills[0].kill_id}-{len(shown.kills)}'
+            score_shot(shown, self.p['scoring'])
+            seg.shot = shown.describe()
+            seg.shot['cropped_kill_ids'] = [k.kill_id for j, k in enumerate(shot.kills) if j not in keep]
         return seg
 
 
@@ -347,10 +393,11 @@ def _add_handles(seg: Segment, fps: int) -> None:
 # ----------------------------------------------------------------------------- public API
 
 def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_s: float, fps: int,
-                   width: int, height: int, music_start: float | None = None) -> Timeline:
+                   width: int, height: int, music_start: float | None = None, seed: int = 0) -> Timeline:
     fx = preset["effects"]
     beat_sync = fx["beat_sync"].get("enabled", True)
-    start, end = music_window(analysis, target_s, preset["pacing"]["intro_lead_s"], music_start)
+    profile = preset.get('composition') or {}
+    start, end = music_window(analysis, target_s, preset["pacing"]["intro_lead_s"], music_start, profile)
     lay = _Layout(analysis, preset, fps, start, end, beat_sync)
     warnings: list[str] = []
     if not groups:
@@ -360,11 +407,20 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
     order = preset["selection"].get("order", "build")
     from .music import main_drop
     md = main_drop(analysis)
-    drop_rel = (md - start) if md is not None and start < md < end else None
+    drop_rel = (md - start) if beat_sync and md is not None and start < md < end else None
+    if profile:
+        local_drops = [d for d in analysis['drops'] if start + .15 * lay.D < d['time'] < end - .15 * lay.D]
+        if local_drops and beat_sync:
+            drop_rel = max(local_drops, key=lambda d: d['strength'])['time'] - start
     ranked = sorted(groups, key=lambda g: g.score, reverse=True)
     best = ranked[0]
     finale = ranked[1] if len(ranked) > 1 else None
     pool_pre = sorted([g for g in groups if g is not best and g is not finale], key=lambda g: g.score)
+    hook = None
+    if profile and len(ranked) > 2 and order != 'chronological':
+        # A readable opening play, with a different story reserved for the climax/finale.
+        hook = min(ranked[2:6], key=lambda g: (len(g.shots), len(g.shots[0].kills), -g.score))
+        pool_pre = [g for g in pool_pre if g is not hook]
     if order == "chronological":
         queue = sorted(groups, key=lambda g: g.shots[0].epoch_ms)
         best = finale = None
@@ -384,7 +440,9 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
 
     while c < lay.D - 0.3:
         remaining = lay.D - c
-        if order == "chronological":
+        if hook is not None:
+            g, hook = hook, None
+        elif order == "chronological":
             if not queue:
                 break
             g = queue.pop(0)
@@ -410,12 +468,32 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
             break
         if g is best:
             lay.reserved_drop = None
+            if profile and drop_rel is not None:
+                story = list(g.shots)
+                # Snapping an earlier story shot to its cut grid can consume much more
+                # time than desired(). Simulate the real layout before promising the drop.
+                while len(story) > 1:
+                    cursor = c
+                    for prefix in story[:-1]:
+                        trial = lay.place(prefix, cursor)
+                        if trial is None:
+                            cursor = lay.D
+                            break
+                        cursor = trial.cut_out / fps
+                    trial = lay.place(story[-1], cursor, force_impact=drop_rel)
+                    if trial is not None and abs(trial.impact_frame / fps - drop_rel) <= .51 / fps:
+                        break
+                    story.pop(0)
+                best = Group(story, best.score)
+                g = best
         for i, shot in enumerate(g.shots):
             is_anchor_shot = g is best and i == len(g.shots) - 1
             seg = lay.place(shot, c, force_impact=drop_rel if is_anchor_shot else None)
             if seg is None:
                 break
             segments.append(seg)
+            if is_anchor_shot and profile and drop_rel is not None and abs(seg.impact_frame / fps - drop_rel) > .51 / fps:
+                warnings.append('The strongest play could not reach the detected drop with the available footage.')
             c = seg.cut_out / fps
             if c >= lay.D - 1e-6:
                 break
@@ -450,7 +528,16 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
             continue
         cut_t = seg.cut_in / fps
         on_drop = any(abs(cut_t - d) < 1.5 / fps for d in lay.drops)
-        kind = "flash" if on_drop and "flash" in types else _stable_pick(types, seg.shot["shot_id"])
+        if profile:
+            # Real editorial accents: most changes stay readable hard cuts; stylized
+            # transitions occur on a phrase boundary, never just from a random clip id.
+            phrase = any(abs(cut_t - b) <= 1 / fps for b in lay.downbeats)
+            e = _energy_at(analysis, start + cut_t)
+            kind = ('flash' if on_drop and 'flash' in types else
+                    'dissolve' if phrase and e < .5 and 'dissolve' in types else
+                    'whip' if phrase and e > .75 and 'whip' in types and k % 3 == 0 else 'cut')
+        else:
+            kind = "flash" if on_drop and "flash" in types else _stable_pick(types, seg.shot["shot_id"])
         n = 1 if kind == "cut" else max(2, int(round(tcfg.get("duration_s", 0.2) * fps)))
         prev = segments[k - 1]
         # Keep every shot at least 2 frames longer than its transitions.
@@ -460,6 +547,9 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
         seg.transition_in = {"type": kind if n > 1 else "cut", "xfade": XFADE_TYPES.get(kind, "fade"), "frames": n}
     for seg in segments:
         _add_handles(seg, fps)
+        if seg.shot.get('cropped_kill_ids'):
+            warnings.append(f"Shot {seg.index + 1}: {len(seg.shot['cropped_kill_ids'])} earlier event(s) did not fit; "
+                            'they are excluded from the displayed counts and usage history.')
         cut_local = seg.head / fps
         kills_meta = seg.shot.get("kills_meta", [])
         for j, kt in enumerate(seg.shot["kill_times"]):
@@ -470,7 +560,8 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
                 continue
             meta = kills_meta[j] if j < len(kills_meta) else {}
             seg.events.append({"t": round(out_t, 4), "anchor": j == len(seg.shot["kill_times"]) - 1,
-                               "streak": meta.get("streak", 1), "headshot": meta.get("headshot", False)})
+                               "streak": meta.get("streak", 1), "headshot": meta.get("headshot", False),
+                               'kill_id': meta.get('kill_id'), 'source_time': kt})
 
     badges = []
     style = preset["overlay_style"]
@@ -486,4 +577,6 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
         fps=fps, width=width, height=height, duration_frames=end_frame,
         music={"path": analysis["path"], "start": start, "end": start + end_frame / fps, "bpm": analysis["bpm"]},
         segments=segments, badges=badges, beats=lay.beats, drops=lay.drops, warnings=warnings,
+        structure={'seed': seed, 'profile': profile, 'climax': drop_rel,
+                   'sections': analysis.get('sections', []), 'confidence': analysis.get('confidence')},
     )

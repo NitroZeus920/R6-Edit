@@ -161,10 +161,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 return self._send_file(WEB_DIR / "index.html", "text/html; charset=utf-8")
-            if path in ("/app.js", "/lab.js", "/style.css"):
+            if path == '/samples':
+                return self._send_file(WEB_DIR / 'samples.html', 'text/html; charset=utf-8')
+            if path in ("/app.js", "/lab.js", "/style.css", '/samples.js'):
                 return self._send_file(WEB_DIR / path.lstrip("/"))
             if path == "/api/state":
                 presets = {k: {"name": v["name"], "description": v["description"], "custom": v.get("custom", False),
+                               'featured': bool(v.get('featured')),
                                "effects": {e: bool(c.get("enabled", True)) for e, c in v["effects"].items()},
                                "pacing": v["pacing"]} for k, v in list_presets().items()}
                 return self._send_json({
@@ -226,15 +229,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"path": _browse_music()})
             if path == "/api/music/analyze":
                 a = music.analyze(body["path"], SETTINGS)
+                from .composition import suggest_windows
+                profile = load_preset(body.get('preset') or 'clean_velocity').get('composition')
                 return self._send_json({k: a[k] for k in ("name", "duration", "bpm", "drops", "energy_curve",
-                                                          "energy_curve_step")} | {"beats": len(a["beats"])})
+                                                          "energy_curve_step")} | {
+                    'beats': len(a['beats']), 'confidence': a.get('confidence'), 'warnings': a.get('warnings', []),
+                    'sections': a.get('sections', []),
+                    'windows': suggest_windows(a, max(1., min(float(body.get('duration', 45)), 180.)), profile)})
             if path == "/api/plan":
                 opts = render.RenderOptions.from_dict(body)
                 res = render.plan(opts, render.Progress(), SETTINGS)
                 tl = res["timeline"]
                 return self._send_json({
                     "duration": tl.duration, "fps": tl.fps, "size": [tl.width, tl.height], "warnings": tl.warnings,
-                    "music": tl.music, "kills_available": res["kills_available"],
+                    "music": tl.music, "kills_available": res["kills_available"], 'structure': tl.structure,
                     "shots": [{"start": s.cut_in / tl.fps, "impact": s.impact_frame / tl.fps,
                                "end": s.cut_out / tl.fps, "transition": s.transition_in["type"],
                                **{k: s.shot[k] for k in ("streak", "headshots", "operator", "map", "date", "score")}}
