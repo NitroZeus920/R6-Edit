@@ -1,0 +1,441 @@
+"""The montage pipeline: Medal → selection → music → timeline → segments → overlay → mix → MP4."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+from . import audio_mix, effects, history, library, media, medal, music, overlays, selection, tools, validate
+from .config import cache_dir, deep_merge, load_preset, load_settings, resolve_dir
+from .timeline import Timeline, build_timeline
+
+PIPELINE_VERSION = 5
+RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440)}
+EFFECT_KEYS = ["speed_ramp", "shake", "zoom", "flash", "motion_blur", "freeze", "transitions", "color_grade",
+               "beat_sync", "overlays", "letterbox", "grain"]
+
+
+class Cancelled(Exception):
+    pass
+
+
+@dataclass
+class RenderOptions:
+    music_path: str
+    preset: str = "aggressive_velocity"
+    duration: float = 45.0
+    orientation: str = "horizontal"        # horizontal | vertical
+    resolution: str = "1080p"
+    fps: int = 30
+    min_kills: int = 1                      # round streak needed (3 = 3K or better)
+    date_from: str | None = None
+    date_to: str | None = None
+    operators: list[str] = field(default_factory=list)
+    maps: list[str] = field(default_factory=list)
+    effects: dict[str, bool] = field(default_factory=dict)
+    audio: dict[str, bool] = field(default_factory=lambda: {"game": True, "mic": False, "discord": False})
+    mode: str = "final"                     # preview | final
+    avoid_used: bool = True
+    title: str = ""
+    vertical_mode: str = "fit_blur"         # fit_blur | crop
+    music_start: float | None = None
+    encoder: str | None = None              # auto | amf | cpu (None = settings)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "RenderOptions":
+        known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+
+class Progress:
+    """Thread-safe progress shared with the web UI."""
+    STAGES = [("sync", 3), ("music", 4), ("plan", 1), ("segments", 62), ("overlay", 10), ("audio", 6),
+              ("encode", 12), ("validate", 2)]
+
+    def __init__(self, callback=None):
+        self.callback = callback
+        self.stage, self.fraction, self.message = "queued", 0.0, ""
+        self.log_lines: list[str] = []
+        self.cancel_event = threading.Event()
+        self._lock = threading.Lock()
+
+    @property
+    def percent(self) -> float:
+        done = 0.0
+        for name, weight in self.STAGES:
+            if name == self.stage:
+                return round(done + weight * self.fraction, 1)
+            done += weight
+        return 100.0 if self.stage == "done" else 0.0
+
+    def set(self, stage: str, fraction: float = 0.0, message: str = ""):
+        with self._lock:
+            self.stage, self.fraction = stage, min(max(fraction, 0.0), 1.0)
+            if message:
+                self.message = message
+                self.log(message)
+        if self.callback:
+            self.callback(self)
+        if self.cancel_event.is_set():
+            raise Cancelled()
+
+    def log(self, line: str):
+        stamp = datetime.now().strftime("%H:%M:%S")
+        for ln in str(line).splitlines():
+            if ln.strip():
+                self.log_lines.append(f"{stamp} {ln}")
+        del self.log_lines[:-400]
+
+
+# ----------------------------------------------------------------------------- planning
+
+def effective_preset(opts: RenderOptions) -> dict:
+    preset = load_preset(opts.preset)
+    toggles = {k: {"enabled": bool(v)} for k, v in (opts.effects or {}).items() if k in EFFECT_KEYS}
+    preset["effects"] = deep_merge(preset["effects"], toggles)
+    if opts.effects.get("speed_ramp") is False:
+        preset["speed"]["enabled"] = False
+    return preset
+
+
+def output_size(opts: RenderOptions) -> tuple[int, int, int]:
+    w, h = RESOLUTIONS.get(opts.resolution, RESOLUTIONS["1080p"])
+    if opts.mode == "preview":
+        w, h = 960, 540
+    if opts.orientation == "vertical":
+        w, h = h, w
+    fps = int(opts.fps) if int(opts.fps) in (24, 25, 30, 50, 60) else 30
+    if opts.mode == "preview":
+        fps = min(fps, 30)
+    return w, h, fps
+
+
+def plan(opts: RenderOptions, progress: Progress | None = None, settings: dict | None = None) -> dict:
+    settings = settings or load_settings()
+    progress = progress or Progress()
+    progress.set("sync", 0.1, "Reading Medal database (WAL-safe snapshot)")
+    doc = medal.load_clip_document(settings)
+    kills = library.build_kills(doc, settings.get("kill_time_offset_s", 0.0))
+    progress.set("sync", 1.0, f"{len(kills)} unique kills from {doc['summary']['clips']} Siege clips")
+    progress.set("music", 0.1, f"Analysing {Path(opts.music_path).name}")
+    analysis = music.analyze(opts.music_path, settings)
+    progress.set("music", 1.0, f"{analysis['bpm']:.1f} BPM, {len(analysis['drops'])} drop(s)")
+    preset = effective_preset(opts)
+    progress.set("plan", 0.2, "Scoring and selecting kills")
+    pool = selection.filter_kills(kills, date_from=opts.date_from, date_to=opts.date_to,
+                                  operators=opts.operators, maps=opts.maps, min_kills=opts.min_kills)
+    if not pool:
+        raise ValueError("No kills match the filters (date, operator, map, minimum kills).")
+    used = history.recent_kill_ids(settings.get("history_recent_montages", 3), settings)
+    groups = selection.select_groups(pool, preset, opts.duration, used, avoid_used=opts.avoid_used)
+    w, h, fps = output_size(opts)
+    tl = build_timeline(groups, analysis, preset, target_s=opts.duration, fps=fps, width=w, height=h,
+                        music_start=opts.music_start)
+    progress.set("plan", 1.0, f"{len(tl.segments)} shots, {tl.duration:.1f}s at {fps} fps, {w}x{h}")
+    for wmsg in tl.warnings:
+        progress.log("WARNING: " + wmsg)
+    return {"timeline": tl, "preset": preset, "analysis": analysis, "kills_available": len(pool),
+            "used_recently": len(used)}
+
+
+# ----------------------------------------------------------------------------- segments
+
+def _audio_inputs(probe: dict, opts: RenderOptions, cfg: dict) -> list[dict]:
+    want = opts.audio or {}
+    gains = {"game": cfg.get("game_gain_db", -5), "mic": cfg.get("mic_gain_db", -3),
+             "discord": cfg.get("discord_gain_db", -6)}
+    out = []
+    for role in ("game", "mic", "discord"):
+        if not want.get(role):
+            continue
+        track = media.track_for(probe, role)
+        if track is None and role == "game":
+            track = media.track_for(probe, "mixed")  # one mixed track only: use it as game audio
+        if track:
+            # Relative gains inside the gameplay bus; the bus is balanced against music later.
+            out.append({"audio_index": track["audio_index"], "gain_db": gains[role] - gains["game"]})
+    return out
+
+
+def _run_ffmpeg(cmd: list[str], progress: Progress | None = None, total_s: float | None = None,
+                stage: str = "", base: float = 0.0, span: float = 1.0) -> None:
+    proc = subprocess.Popen(cmd + ["-progress", "pipe:1", "-nostats"], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                            creationflags=tools.CREATE_NO_WINDOW)
+    err_lines: list[str] = []
+    t = threading.Thread(target=lambda: err_lines.extend(proc.stderr), daemon=True)
+    t.start()
+    for line in proc.stdout:
+        if progress and progress.cancel_event.is_set():
+            proc.kill()
+            raise Cancelled()
+        if total_s and progress and line.startswith("out_time_us="):
+            try:
+                frac = int(line.split("=")[1]) / 1e6 / total_s
+                progress.set(stage, base + span * min(frac, 1.0))
+            except ValueError:
+                pass
+    proc.wait()
+    t.join(timeout=5)
+    if proc.returncode != 0:
+        raise tools.ToolError("ffmpeg failed:\n" + "".join(err_lines[-15:]))
+
+
+def render_segment(seg, *, opts: RenderOptions, preset: dict, tl: Timeline, encoder: str, work: Path,
+                   progress: Progress | None = None) -> tuple[Path, Path]:
+    probe = media.probe_clip(seg.video_path)
+    final_q = opts.mode == "final"
+    audio_inputs = _audio_inputs(probe, opts, preset["audio"])
+    spec = {
+        "v": PIPELINE_VERSION, "seg": asdict(seg), "w": tl.width, "h": tl.height, "fps": tl.fps,
+        "effects": preset["effects"], "grade": preset["grade"], "speed": preset["speed"],
+        "audio": audio_inputs, "slowmo_audio": preset["audio"].get("slowmo_audio"), "vm": opts.vertical_mode,
+        "enc": encoder, "q": opts.mode, "src": probe["key"],
+    }
+    spec["seg"]["index"] = 0
+    key = hashlib.sha1(json.dumps(spec, sort_keys=True, default=str).encode()).hexdigest()[:20]
+    vid, wav = work / f"seg_{key}.mp4", work / f"seg_{key}.wav"
+    if vid.is_file() and wav.is_file() and vid.stat().st_size > 0:
+        return vid, wav
+    moving = [p for p in seg.pieces if p.src_end > p.src_start] or seg.pieces
+    s0 = max(min(p.src_start for p in moving) - 0.25, 0.0)
+    span = max(p.src_end for p in moving) - s0 + 0.5
+    graph = effects.segment_graph(
+        seg, fps=tl.fps, width=tl.width, height=tl.height, src_w=probe["width"], src_h=probe["height"], s0=s0,
+        preset=preset, vertical_mode=opts.vertical_mode, final_quality=final_q, audio_inputs=audio_inputs,
+        slowmo_audio=preset["audio"].get("slowmo_audio", "echo"))
+    graph_file = work / f"seg_{key}.filter.txt"
+    graph_file.write_text(graph, encoding="utf-8")
+    tmp_v, tmp_a = work / f"seg_{key}.tmp.mp4", work / f"seg_{key}.tmp.wav"
+    cmd = [tools.ffmpeg(), "-hide_banner", "-y", "-v", "error", "-ss", f"{s0:.4f}", "-t", f"{span:.4f}",
+           "-i", seg.video_path, "-/filter_complex", str(graph_file),
+           "-map", "[vout]", *tools.video_codec_args(encoder, "intermediate" if final_q else "preview"),
+           "-r", str(tl.fps), "-an", str(tmp_v),
+           "-map", "[aout]", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", str(tmp_a)]
+    _run_ffmpeg(cmd, progress)
+    tmp_v.replace(vid)
+    tmp_a.replace(wav)
+    return vid, wav
+
+
+# ----------------------------------------------------------------------------- final assembly
+
+def assemble_graph(tl: Timeline, n_inputs: int, overlay_input: int | None, text_filters: list[str]) -> str:
+    fps = tl.fps
+    lines = []
+    cur = "[0:v]"
+    for k in range(1, n_inputs):
+        seg = tl.segments[k]
+        tr = seg.transition_in
+        offset = seg.start_frame / fps
+        dur = tr["frames"] / fps
+        lines.append(f"{cur}[{k}:v]xfade=transition={tr['xfade']}:duration={dur:.5f}:offset={offset:.5f}[x{k}]")
+        cur = f"[x{k}]"
+    if overlay_input is not None:
+        lines.append(f"{cur}[{overlay_input}:v]overlay=0:0:format=auto:eof_action=pass[ov]")
+        cur = "[ov]"
+    total = tl.duration
+    post = [f"fps={fps}", f"trim=end_frame={tl.duration_frames}", "setpts=N/{}/TB".format(fps),
+            "fade=t=in:st=0:d=0.25", f"fade=t=out:st={max(total - 0.6, 0):.3f}:d=0.6"]
+    post += text_filters
+    post.append("format=yuv420p")
+    lines.append(f"{cur}{','.join(post)}[vout]")
+    return ";\n".join(lines)
+
+
+def _music_samples(tl: Timeline) -> np.ndarray:
+    n = int(round(tl.duration * audio_mix.SR))
+    m = music.decode(tl.music["path"], sr=audio_mix.SR, channels=2, start=tl.music["start"],
+                     duration=tl.duration + 0.1).astype(np.float64)
+    if len(m) < n:
+        m = np.pad(m, ((0, n - len(m)), (0, 0)))
+    return m[:n]
+
+
+def render(opts: RenderOptions, progress: Progress | None = None, settings: dict | None = None) -> dict:
+    settings = settings or load_settings()
+    progress = progress or Progress()
+    t_start = time.time()
+    if not Path(opts.music_path).is_file():
+        raise FileNotFoundError(f"Music file not found: {opts.music_path}")
+    planned = plan(opts, progress, settings)
+    tl: Timeline = planned["timeline"]
+    preset = planned["preset"]
+    encoder = tools.pick_encoder(opts.encoder or settings.get("encoder", "auto"))
+    progress.log(f"Encoder: {'AMD AMF (GPU)' if encoder == 'amf' else 'libx264 (CPU)'}")
+    work = cache_dir(settings, "segments")
+
+    # 1. Shots, in parallel; cached by their full spec, so re-renders reuse work.
+    results: dict[int, tuple[Path, Path]] = {}
+    workers = max(1, int(settings.get("parallel_segments", 3)))
+    progress.set("segments", 0.0, f"Rendering {len(tl.segments)} shots ({workers} at a time)")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(render_segment, seg, opts=opts, preset=preset, tl=tl, encoder=encoder, work=work,
+                               progress=progress): seg.index for seg in tl.segments}
+        try:
+            for fut in as_completed(futures):
+                results[futures[fut]] = fut.result()
+                progress.set("segments", len(results) / len(tl.segments),
+                             f"Shot {len(results)}/{len(tl.segments)} ready")
+        except BaseException:
+            progress.cancel_event.set()
+            for f in futures:
+                f.cancel()
+            raise
+
+    # 2. Graphics.
+    overlay_file, text_filters = None, []
+    title = opts.title or preset["overlay_style"].get("title", "")
+    if preset["effects"]["overlays"].get("enabled", True):
+        use_hf = opts.mode == "final" and tools.hyperframes_cli() and tools.node()
+        if use_hf:
+            progress.set("overlay", 0.05, "Rendering graphics with HyperFrames")
+            try:
+                overlay_file = overlays.render_hyperframes(tl, preset["overlay_style"], title,
+                                                           cache_dir(settings, "overlays"), draft=False,
+                                                           log=progress.log)
+            except (tools.ToolError, subprocess.TimeoutExpired, OSError) as exc:
+                progress.log(f"HyperFrames failed, falling back to FFmpeg text: {exc}")
+        if overlay_file is None:
+            text_filters = overlays.drawtext_filters(tl, preset["overlay_style"], title, settings.get("font_file"))
+    progress.set("overlay", 1.0, "Graphics ready")
+
+    # 3. Audio.
+    progress.set("audio", 0.1, "Mixing music and gameplay audio")
+    sr = audio_mix.SR
+    n = int(round(tl.duration * sr))
+    parts = []
+    for seg in tl.segments:
+        data = audio_mix.read_wav(results[seg.index][1])
+        parts.append({"data": data, "start": int(round(seg.start_frame / tl.fps * sr)),
+                      "fade_in": int(round(seg.head / tl.fps * sr)), "fade_out": int(round(seg.tail / tl.fps * sr))})
+    game = audio_mix.place_segments(parts, n)
+    kill_times = [seg.start_frame / tl.fps + ev["t"] for seg in tl.segments for ev in seg.events]
+    mixed, audio_stats = audio_mix.mix(game, _music_samples(tl), kill_times, preset["audio"])
+    out_dir = resolve_dir(settings, "output_dir")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    name = f"{stamp}_{opts.preset}_{opts.orientation}_{'preview' if opts.mode == 'preview' else tl.height}"
+    mix_wav = work / f"{name}.mix.wav"
+    import soundfile as sf
+    sf.write(str(mix_wav), mixed, sr, subtype="FLOAT")
+    progress.set("audio", 1.0, f"Mix: {audio_stats['lufs']} LUFS, true peak {audio_stats['true_peak_db']} dBTP")
+
+    # 4. Final encode (to a temp name; never overwrites anything).
+    out_file = out_dir / f"{name}.mp4"
+    tmp_file = out_dir / f"{name}.partial.mp4"
+    inputs = []
+    for seg in tl.segments:
+        inputs += ["-i", str(results[seg.index][0])]
+    ov_idx = None
+    if overlay_file:
+        ov_idx = len(tl.segments)
+        inputs += ["-i", str(overlay_file)]
+    inputs += ["-i", str(mix_wav)]
+    audio_idx = len(tl.segments) + (1 if overlay_file else 0)
+    graph = assemble_graph(tl, len(tl.segments), ov_idx, text_filters)
+    graph_file = work / f"{name}.assemble.txt"
+    graph_file.write_text(graph, encoding="utf-8")
+    quality = "final" if opts.mode == "final" else "preview"
+    cmd = [tools.ffmpeg(), "-hide_banner", "-y", "-v", "error", *inputs, "-/filter_complex", str(graph_file),
+           "-map", "[vout]", "-map", f"{audio_idx}:a", *tools.video_codec_args(encoder, quality),
+           "-r", str(tl.fps), "-c:a", "aac", "-b:a", "320k" if opts.mode == "final" else "160k", "-ar", "48000",
+           "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+           "-movflags", "+faststart", "-t", f"{tl.duration:.5f}", str(tmp_file)]
+    progress.set("encode", 0.0, "Encoding final video")
+    try:
+        try:
+            _run_ffmpeg(cmd, progress, tl.duration, "encode", 0.0, 1.0)
+        except tools.ToolError as exc:
+            if encoder != "amf":
+                raise
+            # The GPU encoder can fail on driver hiccups: fall back to the CPU encoder once.
+            progress.log(f"AMD encoder failed ({str(exc)[-200:]}); retrying on the CPU")
+            encoder = "cpu"
+            vargs = tools.video_codec_args("amf", quality)
+            i = cmd.index(vargs[0])
+            cmd[i:i + len(vargs)] = tools.video_codec_args("cpu", quality)
+            _run_ffmpeg(cmd, progress, tl.duration, "encode", 0.0, 1.0)
+        # AAC overshoot depends on the material (measured up to +2.3 dB on heavily limited mixes),
+        # so measure the encoded file and, if needed, re-encode only the audio with the exact trim.
+        tp_limit = preset["audio"].get("true_peak_db", -1.0)
+        for _ in range(2):
+            peak = validate.true_peak(tmp_file)
+            if peak is None or peak <= tp_limit:
+                break
+            trim = tp_limit - peak - 0.2
+            audio_stats["post_encode_trim_db"] = round(audio_stats.get("post_encode_trim_db", 0) + trim, 2)
+            progress.log(f"Encoded audio peaks at {peak:+.1f} dBTP; lowering it {-trim:.1f} dB")
+            fixed = out_dir / f"{name}.audiofix.mp4"
+            tools.run([tools.ffmpeg(), "-hide_banner", "-y", "-v", "error", "-i", str(tmp_file), "-i", str(mix_wav),
+                       "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+                       "-af", f"volume={audio_stats['post_encode_trim_db']:.2f}dB",
+                       "-c:a", "aac", "-b:a", "320k" if opts.mode == "final" else "160k", "-ar", "48000",
+                       "-movflags", "+faststart", "-t", f"{tl.duration:.5f}", str(fixed)])
+            fixed.replace(tmp_file)
+    except BaseException:
+        tmp_file.unlink(missing_ok=True)
+        mix_wav.unlink(missing_ok=True)
+        raise
+    tmp_file.replace(out_file)
+    mix_wav.unlink(missing_ok=True)
+
+    # 5. Validate and record.
+    progress.set("validate", 0.2, "Validating output")
+    report = validate.validate(out_file, width=tl.width, height=tl.height, fps=tl.fps, duration=tl.duration,
+                               true_peak_max=preset["audio"].get("true_peak_db", -1.0) + 0.5,
+                               full_decode=opts.mode == "final")
+    sidecar = {
+        "output": str(out_file), "created": stamp, "options": asdict(opts), "preset_name": preset["name"],
+        "encoder": encoder, "render_seconds": round(time.time() - t_start, 1), "validation": report,
+        "audio": audio_stats, "music": tl.music, "duration": tl.duration, "fps": tl.fps,
+        "size": [tl.width, tl.height], "warnings": tl.warnings,
+        "shots": [{"cut_in": s.cut_in, "cut_out": s.cut_out, "impact": s.impact_frame,
+                   "transition": s.transition_in["type"], **{k: s.shot[k] for k in
+                   ("kill_ids", "streak", "headshots", "operator", "map", "date", "score")}}
+                  for s in tl.segments],
+    }
+    out_file.with_suffix(".json").write_text(json.dumps(sidecar, indent=1, default=str), encoding="utf-8")
+    if opts.mode == "final" and report["ok"]:
+        history.record(str(out_file), tl.kill_ids(), settings)
+    progress.set("validate", 1.0, "Valid output" if report["ok"] else f"Validation problems: {report['problems']}")
+    progress.stage = "done"
+    return sidecar
+
+
+def list_outputs(settings: dict | None = None) -> list[dict]:
+    out_dir = resolve_dir(settings or load_settings(), "output_dir")
+    items = []
+    for js in sorted(out_dir.glob("*.json"), reverse=True):
+        try:
+            data = json.loads(js.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            continue
+        mp4 = js.with_suffix(".mp4")
+        if mp4.is_file():
+            data["file"] = mp4.name
+            items.append(data)
+    return items
+
+
+def clear_cache(settings: dict | None = None) -> float:
+    """Delete rendered intermediates (segments, overlays). Returns MB freed. Medal data is untouched."""
+    settings = settings or load_settings()
+    freed = 0
+    for sub in ("segments", "overlays"):
+        folder = cache_dir(settings, sub)
+        for f in folder.rglob("*"):
+            if f.is_file():
+                freed += f.stat().st_size
+        shutil.rmtree(folder, ignore_errors=True)
+    return round(freed / 1e6, 1)

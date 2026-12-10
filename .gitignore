@@ -1,0 +1,16 @@
+# Private data: never commit
+*.db
+*.db-wal
+*.db-shm
+r6_clips.json
+cache/
+output/
+music/*
+!music/.gitkeep
+# Environments and generated files
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+.claude/settings.local.json

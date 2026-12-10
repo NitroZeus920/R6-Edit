@@ -1,0 +1,84 @@
+{
+  "name": "Base",
+  "description": "Defaults every preset inherits. Presets only list what they change.",
+  "scoring": {
+    "kill": 10,
+    "headshot": 6,
+    "streak_bonus": {"2": 4, "3": 25, "4": 45, "5": 90},
+    "fast_kill_window_s": 3.0,
+    "fast_kill_bonus": 14,
+    "recently_used_penalty": 60,
+    "operator_repeat_penalty": 6,
+    "map_repeat_penalty": 3
+  },
+  "selection": {
+    "cluster_gap_s": 3.0,
+    "story_min_streak": 4,
+    "max_shots_per_play": 3,
+    "order": "build"
+  },
+  "pacing": {
+    "context_pre_s": 1.4,
+    "context_post_s": 0.9,
+    "min_shot_s": 1.2,
+    "max_shot_s": 4.5,
+    "cut_on_low_energy": "downbeat",
+    "cut_on_high_energy": "beat",
+    "intro_lead_s": 8.0
+  },
+  "speed": {
+    "enabled": true,
+    "pre_speed": 1.0,
+    "ramp_up_speed": 1.5,
+    "ramp_up_s": 0.3,
+    "slow_speed": 0.4,
+    "slow_pre_s": 0.3,
+    "slow_post_s": 0.4,
+    "post_speed": 1.0,
+    "slowmo_mode": "duplicate"
+  },
+  "effects": {
+    "speed_ramp": {"enabled": true},
+    "shake": {"enabled": true, "amplitude_px": 14, "decay_s": 0.22, "freq_hz": 13},
+    "zoom": {"enabled": true, "punch": 1.12, "attack_s": 0.06, "release_s": 0.45, "drift": 1.03},
+    "flash": {"enabled": true, "strength": 0.3, "decay_s": 0.12},
+    "motion_blur": {"enabled": true, "speed_threshold": 1.25, "frames": 3},
+    "freeze": {"enabled": false, "duration_s": 0.35, "min_streak": 3},
+    "transitions": {"enabled": true, "types": ["cut", "flash", "zoom"], "duration_s": 0.2},
+    "color_grade": {"enabled": true},
+    "beat_sync": {"enabled": true},
+    "overlays": {"enabled": true},
+    "letterbox": {"enabled": false, "ratio": 2.39},
+    "grain": {"enabled": false, "strength": 6}
+  },
+  "grade": {
+    "contrast": 1.08,
+    "saturation": 1.15,
+    "gamma": 1.0,
+    "brightness": 0.0,
+    "shadows": [0, 0, 0],
+    "midtones": [0, 0, 0],
+    "highlights": [0, 0, 0],
+    "vignette": 0.0,
+    "sharpen": 0.3
+  },
+  "overlay_style": {
+    "accent": "#ff3b3b",
+    "text": "#ffffff",
+    "font": "Archivo Black",
+    "badge": "slam",
+    "title": "",
+    "show_headshots": true
+  },
+  "audio": {
+    "music_gain_db": 0,
+    "game_gain_db": -5,
+    "mic_gain_db": -3,
+    "discord_gain_db": -6,
+    "kill_boost_db": 5,
+    "duck_db": 6,
+    "slowmo_audio": "echo",
+    "target_lufs": -14,
+    "true_peak_db": -1.0
+  }
+}

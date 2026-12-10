@@ -1,0 +1,8 @@
+{
+  "name": "r6-montage-overlays",
+  "private": true,
+  "description": "Pinned HyperFrames CLI used locally to render montage overlay graphics.",
+  "dependencies": {
+    "hyperframes": "0.10.30"
+  }
+}

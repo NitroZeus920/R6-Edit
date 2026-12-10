@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R6 Montage Generator</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">R6</span> Montage Generator</div>
+  <div class="lib" id="lib">Reading Medal library…</div>
+  <button class="ghost" id="syncBtn" title="Re-read the newest Medal database">Sync Medal</button>
+</header>
+<div id="doctor" class="banner hidden"></div>
+
+<main>
+  <section class="panel settings">
+    <h2>1 · Music</h2>
+    <div class="row">
+      <select id="music"><option value="">Choose a song…</option></select>
+      <button class="ghost" id="browseBtn">Browse…</button>
+      <button class="ghost icon" id="musicFolderBtn" title="Open the music folder">📁</button>
+    </div>
+    <div id="musicInfo" class="muted small">Put MP3 or WAV files in the music folder, or use Browse.</div>
+    <canvas id="energy" height="48"></canvas>
+
+    <h2>2 · Preset</h2>
+    <div id="presets" class="presets"></div>
+
+    <h2>3 · Format</h2>
+    <div class="grid2">
+      <label>Duration <span id="durVal">45 s</span>
+        <input type="range" id="duration" min="10" max="180" step="5" value="45"></label>
+      <label>Orientation
+        <div class="seg" id="orientation">
+          <button data-v="horizontal" class="on">Horizontal 16:9</button><button data-v="vertical">Vertical 9:16</button>
+        </div></label>
+      <label>Resolution
+        <select id="resolution"><option value="720p">720p</option><option value="1080p" selected>1080p (source)</option>
+          <option value="1440p">1440p (upscaled)</option></select></label>
+      <label>Frame rate
+        <select id="fps"><option value="30" selected>30 fps (source)</option><option value="60">60 fps</option></select></label>
+      <label id="vmodeWrap" class="hidden">Vertical layout
+        <select id="vertical_mode"><option value="fit_blur">Full gameplay + blurred fill</option>
+          <option value="crop">Centre crop</option></select></label>
+      <label>Title card (optional) <input type="text" id="title" maxlength="40" placeholder="e.g. SEASON HIGHLIGHTS"></label>
+    </div>
+    <p class="muted small" id="fpsNote"></p>
+
+    <h2>4 · Clips</h2>
+    <div class="grid2">
+      <label>Minimum kills in the round
+        <select id="min_kills"><option value="1">Any kill</option><option value="2">2+</option>
+          <option value="3">3K or better</option><option value="4">4K or better</option><option value="5">Aces only</option></select></label>
+      <label class="check"><input type="checkbox" id="avoid_used" checked> Prefer clips not used in recent montages</label>
+      <label>From date <input type="date" id="date_from"></label>
+      <label>To date <input type="date" id="date_to"></label>
+    </div>
+    <details><summary>Operators &amp; maps</summary>
+      <div class="chips" id="operators"></div>
+      <div class="chips" id="maps"></div>
+    </details>
+
+    <h2>5 · Effects</h2>
+    <div class="chips toggles" id="effects"></div>
+
+    <h2>6 · Audio tracks</h2>
+    <div class="chips toggles" id="audio">
+      <label><input type="checkbox" data-a="game" checked> Game</label>
+      <label><input type="checkbox" data-a="mic"> Microphone</label>
+      <label><input type="checkbox" data-a="discord"> Discord</label>
+    </div>
+
+    <div class="actions">
+      <button class="ghost" id="planBtn">Show shot plan</button>
+      <button id="previewBtn">Generate preview</button>
+      <button class="primary" id="finalBtn">Render final MP4</button>
+    </div>
+  </section>
+
+  <section class="panel output">
+    <div id="job" class="job hidden">
+      <div class="jobhead"><span id="jobStage">Queued</span><span id="jobPct">0%</span>
+        <button class="ghost small" id="cancelBtn">Cancel</button></div>
+      <div class="bar"><div id="barFill"></div></div>
+      <pre id="jobLog"></pre>
+    </div>
+    <div id="planView" class="hidden"></div>
+    <video id="player" controls playsinline class="hidden"></video>
+    <div id="resultInfo" class="small"></div>
+    <div class="outhead"><h2>Your montages</h2>
+      <div><button class="ghost small" id="openOutBtn">Open folder</button>
+      <button class="ghost small" id="clearCacheBtn" title="Delete rendered intermediates (not your videos)">Clear cache</button>
+      <button class="ghost small" id="clearHistBtn" title="Forget which clips were used">Reset clip history</button></div></div>
+    <div id="outputs" class="outputs"></div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

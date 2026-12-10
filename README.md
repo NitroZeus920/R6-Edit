@@ -1,0 +1,162 @@
+# R6 Montage Generator
+
+Turns your Medal.tv Rainbow Six Siege clips into beat-synced montages automatically. Everything runs
+locally with FFmpeg, Python and HyperFrames: no AI model, no LLM API, no account, no upload.
+
+```
+Medal database ──► kills, headshots, 3K/4K/Ace, operators, maps, clip paths
+Your song ───────► BPM, beats, downbeats, drops, energy
+                   │
+                   ▼
+   scoring + selection ──► beat-synced timeline ──► FFmpeg segments (speed ramps, shake, zoom,
+                                                    flash, motion blur, freeze, grade)
+                                                  ──► HyperFrames kill badges / title
+                                                  ──► loudness-balanced audio mix
+                                                  ──► MP4 (AMD AMF or CPU) ──► validation
+```
+
+## Install (once)
+
+Double-click **`install.bat`**. It:
+
+- finds or installs (via `winget`) Python 3.12, FFmpeg (Gyan full build) and Node.js LTS;
+- creates `.venv` and installs `requirements.txt` (numpy, scipy, librosa, soundfile, pytest);
+- runs `npm install` (HyperFrames 0.10.30, pinned) and downloads its headless Chrome;
+- finishes with `python -m r6montage.cli doctor`, which lists anything missing.
+
+`winget` installs accept the packages' licence agreements on your behalf. If you prefer, install
+Python 3.11+, FFmpeg and Node 22+ yourself first and the script will just use them.
+
+## Use
+
+1. Put songs (MP3, WAV, FLAC, M4A, OGG) in the `music` folder, or use **Browse…** in the app.
+2. Double-click **`start.bat`**. The app opens at <http://127.0.0.1:8765/> (on first run it installs
+   the dependencies first). Close the black window to stop it.
+3. Choose a song, a preset, duration, orientation, resolution, FPS, filters, effects and audio
+   tracks.
+4. **Show shot plan** lists which kills will be used and where they land on the beat.
+   **Generate preview** renders a quick 540p version (~1 minute). **Render final MP4** renders full
+   quality with HyperFrames overlays.
+5. Finished videos appear under **Your montages** and in the `output` folder, each with a `.json`
+   sidecar describing the settings, clips used, loudness and validation result.
+
+Medal is re-read on every start and with **Sync Medal**, so new clips are picked up automatically.
+
+### Command line
+
+```
+.venv\Scripts\python.exe -m r6montage.cli doctor          # check dependencies
+.venv\Scripts\python.exe -m r6montage.cli sync            # re-read Medal, print library stats
+.venv\Scripts\python.exe -m r6montage.cli analyze music\song.mp3
+.venv\Scripts\python.exe -m r6montage.cli plan --music music\song.mp3 --preset cinematic --duration 60
+.venv\Scripts\python.exe -m r6montage.cli render --music music\song.mp3 --preset dark_phonk --duration 45 ^
+    --vertical --min-kills 3 --title "SEASON 4" [--preview] [--resolution 1440p] [--fps 60] ^
+    [--operator Ash --map Bank --date-from 2026-10-01] [--disable shake --disable grain] [--mic] [--discord]
+.venv\Scripts\python.exe -m r6montage.cli verify          # re-check kill timestamps against game audio
+.venv\Scripts\python.exe export_r6_clips.py --live -o r6_clips.json   # plain JSON export
+```
+
+## Presets
+
+| Preset | Pacing | Look |
+| --- | --- | --- |
+| Aggressive Velocity | cuts on every beat, hard ramps | heavy shake, zoom punches, flash/whip transitions |
+| Cinematic | cuts on downbeats, long slow-mo | teal-orange grade, 2.39 letterbox, grain, dissolves |
+| Clean Competitive | chronological, real-time | light grade, no shake or blur, hard cuts |
+| Dark Phonk | beat cuts, freeze on 3K+ | crushed purple grade, heavy grain, pitch-down slow-mo |
+| Minimal Beat Sync | kill exactly on the beat, no ramps | subtle grade only, no overlays |
+
+Presets are JSON files in `presets/`. Each one overrides `presets/_base.json` (scoring weights,
+selection, pacing, speed ramp, every effect's parameters, grade, overlay style and audio levels).
+Copy one to make your own; it appears in the app automatically. Files starting with `_` are hidden.
+
+## How it works
+
+**Medal.** Medal's live database (`%APPDATA%\Medal\medal-<id>.db`, guest db ignored) is never
+opened directly. The `.db` and its `-wal` are copied into `cache\medal\`, the copy is checked
+(size/mtime must be unchanged during the copy, otherwise it retries; `PRAGMA quick_check`), and
+the WAL is merged into the copy only. Videos are only ever read. Per kill, Medal stores a bookmark
+with `time` (seconds from the start of that clip file), `timestamp` (wall clock), the label
+(`Kill`, `3K`, `4K`, `Ace`) and `headshot`. The same kill recorded in overlapping clips is merged by
+wall-clock time (within 150 ms); the clip with the most footage around the kill is used. Kills are
+grouped into rounds ("plays") so a double kill is recognised even though Medal labels it `Kill`.
+
+**Timestamps were verified** before building the editor: on screen, the round counter
+(e.g. "3 VS 3" → "3 VS 2") changes at Medal's timestamp, with the shot 0.1–0.2 s earlier; on all
+166 kills, game-audio transients cluster around the timestamp (median −0.05 s, 39% within
+±0.15 s versus 22% in control windows). No offset is needed (`kill_time_offset_s` in
+`config/settings.json` exists if Medal ever changes).
+
+**Selection.** Shots are scored (kill, headshot, streak bonus for 3K/4K/Ace, fast follow-up
+kills) with penalties for footage used in the last 3 montages and for repeating operators and
+maps. Kills from the same real moment are never shown twice. 4K/Ace rounds become multi-shot
+stories. Clip usage history lives in `cache\history\used_kills.json` (**Reset clip history** in the
+app).
+
+**Music.** librosa beat tracking refined by a global tempo/phase grid fit and onset snapping
+(median beat error 6 ms on the synthetic test track); downbeats from bass hits and harmony
+changes; drops from phrase-level jumps in loudness and bass. Results are cached per file.
+
+**Timeline.** The best play's kill is placed on the main drop; weaker plays build up to it,
+strongest plays follow, the second-best closes. Each shot is normal speed → speed-up → slow-mo
+around the kill (impact exactly on a beat) → optional freeze → back to normal, with cuts on beats
+or downbeats depending on energy. Slow-mo never reads outside the clip.
+
+**Rendering.** Each shot is one FFmpeg filter graph (retime, motion blur only over sped-up
+frames, freeze, camera shake/zoom, flash, grade, letterbox, vertical crop or blurred fill),
+rendered in parallel and cached. Shots are joined with xfade transitions; HyperFrames renders the
+kill badges and title as a transparent overlay (preview mode uses FFmpeg text instead, for speed).
+Encoding uses AMD AMF (`h264_amf`) when a real test encode succeeds, otherwise libx264.
+
+**Audio.** Game, microphone and Discord tracks are detected from Medal's stream titles and can be
+toggled; Medal's "All Audio" mix (which contains your voice) is only used for clips that have no
+separate game track. Game audio is boosted around kills
+(gunshots and headshot sounds stay clear), the music ducks under it, and the result is normalised
+to −14 LUFS with a true-peak limiter. AAC encoding can push peaks up by 1–2 dB, so the encoded file
+is measured and, if it peaks above −1 dBTP, only the audio is re-encoded slightly quieter (the
+sidecar records this as `post_encode_trim_db`).
+
+**Validation.** Every output is probed: resolution, FPS, duration, codecs, loudness, true peak,
+and a full decode to catch corrupt frames. If the AMD encoder fails mid-render the encode is
+retried on the CPU; a failed encode deletes its half-written `.partial.mp4`.
+
+## Honest limits
+
+- **60 FPS:** your clips are 30 fps. A 60 fps export shows each gameplay frame twice; only the
+  zooms, shake and transitions move at 60. No frames are invented.
+- **1440p** is upscaled from 1080p: sharper delivery on YouTube, no extra detail.
+- Slow motion duplicates real frames (or blends them in Cinematic); it is not optical-flow
+  interpolation.
+- Final renders with overlays take a few minutes (HyperFrames renders every overlay frame in
+  headless Chrome); previews take about a minute.
+
+## Privacy
+
+Everything stays on this PC. The web server only listens on `127.0.0.1` and refuses requests from
+other sites. HyperFrames telemetry and update checks are switched off (`HYPERFRAMES_NO_TELEMETRY`,
+`DO_NOT_TRACK`, `HYPERFRAMES_NO_UPDATE_CHECK`). Nothing reads Medal's login data.
+
+## Files
+
+| Path | Contents |
+| --- | --- |
+| `start.bat`, `install.bat`, `install.ps1` | launcher and installer |
+| `r6montage/` | the application (medal, library, selection, music, timeline, effects, overlays, audio_mix, render, validate, server, cli) |
+| `web/` | the local web UI |
+| `presets/`, `config/settings.json` | presets and settings (ports, folders, encoder, font) |
+| `export_r6_clips.py` | standalone Medal → JSON exporter |
+| `tools/make_test_track.py` | synthetic song with known tempo and drop, for testing |
+| `tests/` | `.venv\Scripts\python.exe -m pytest tests` |
+| `cache/` | safe to delete (or **Clear cache**); rebuilt automatically |
+| `output/` | your montages |
+
+## Troubleshooting
+
+- **"Missing: ffmpeg/node…"** banner: run `install.bat` again.
+- **Port 8765 busy:** the app is already running in another window; change `server_port` in
+  `config/settings.json` to run a second copy.
+- **No AMF encoder:** update the AMD driver; until then the CPU encoder is used automatically.
+- **Medal not found:** set `medal_db` in `config/settings.json` to the full path of your
+  `medal-<id>.db`.
+- **A render failed:** the log in the app shows FFmpeg's error. A video that rendered but failed
+  validation is kept, marked "check" in the app, and its `.json` lists the problems.

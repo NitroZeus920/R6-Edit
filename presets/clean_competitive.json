@@ -1,0 +1,19 @@
+{
+  "name": "Clean Competitive",
+  "description": "Readable gameplay first: real-time footage, light effects, crisp natural colours, game audio forward.",
+  "scoring": {"headshot": 9, "fast_kill_bonus": 16},
+  "selection": {"cluster_gap_s": 4.0, "story_min_streak": 3, "max_shots_per_play": 4, "order": "chronological"},
+  "pacing": {"context_pre_s": 2.2, "context_post_s": 1.2, "min_shot_s": 1.8, "max_shot_s": 6.0,
+             "cut_on_low_energy": "downbeat", "cut_on_high_energy": "beat"},
+  "speed": {"ramp_up_speed": 1.0, "ramp_up_s": 0.0, "slow_speed": 0.6, "slow_pre_s": 0.15, "slow_post_s": 0.2},
+  "effects": {
+    "shake": {"enabled": false},
+    "zoom": {"punch": 1.05, "attack_s": 0.08, "release_s": 0.5, "drift": 1.0},
+    "flash": {"strength": 0.2, "decay_s": 0.08},
+    "motion_blur": {"enabled": false},
+    "transitions": {"types": ["cut"], "duration_s": 0.0}
+  },
+  "grade": {"contrast": 1.05, "saturation": 1.08, "sharpen": 0.5},
+  "overlay_style": {"accent": "#3ba7ff", "font": "Inter", "badge": "clean"},
+  "audio": {"game_gain_db": -2, "music_gain_db": -3, "kill_boost_db": 3, "duck_db": 8, "slowmo_audio": "echo"}
+}

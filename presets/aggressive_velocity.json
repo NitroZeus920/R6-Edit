@@ -1,0 +1,22 @@
+{
+  "name": "Aggressive Velocity",
+  "description": "Fast cuts on every beat, hard velocity ramps, heavy shake and zoom punches.",
+  "scoring": {"fast_kill_bonus": 22, "headshot": 8},
+  "selection": {"cluster_gap_s": 3.5, "story_min_streak": 5, "max_shots_per_play": 2},
+  "pacing": {"context_pre_s": 1.0, "context_post_s": 0.6, "min_shot_s": 0.9, "max_shot_s": 3.2,
+             "cut_on_low_energy": "beat", "cut_on_high_energy": "beat", "intro_lead_s": 5.0},
+  "speed": {"ramp_up_speed": 1.9, "ramp_up_s": 0.35, "slow_speed": 0.3, "slow_pre_s": 0.28, "slow_post_s": 0.3,
+            "post_speed": 1.25},
+  "effects": {
+    "shake": {"amplitude_px": 24, "decay_s": 0.25, "freq_hz": 15},
+    "zoom": {"punch": 1.2, "attack_s": 0.05, "release_s": 0.35},
+    "flash": {"strength": 0.38, "decay_s": 0.1},
+    "motion_blur": {"speed_threshold": 1.2, "frames": 3},
+    "freeze": {"enabled": true, "duration_s": 0.25, "min_streak": 4},
+    "transitions": {"types": ["flash", "zoom", "whip", "cut"], "duration_s": 0.17}
+  },
+  "grade": {"contrast": 1.16, "saturation": 1.3, "gamma": 0.96, "highlights": [0.04, 0.0, -0.04],
+            "shadows": [-0.03, 0.0, 0.05], "vignette": 0.25, "sharpen": 0.45},
+  "overlay_style": {"accent": "#ff2d55", "badge": "slam"},
+  "audio": {"game_gain_db": -6, "kill_boost_db": 6, "slowmo_audio": "pitch"}
+}

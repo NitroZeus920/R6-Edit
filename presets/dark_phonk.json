@@ -1,0 +1,22 @@
+{
+  "name": "Dark Phonk",
+  "description": "Crushed blacks, purple tint, grain, freeze frames on multikills and hard drops.",
+  "scoring": {"headshot": 8, "streak_bonus": {"3": 30, "4": 55, "5": 110}},
+  "selection": {"cluster_gap_s": 3.0, "story_min_streak": 4, "max_shots_per_play": 2},
+  "pacing": {"context_pre_s": 1.2, "context_post_s": 0.8, "min_shot_s": 1.0, "max_shot_s": 3.8,
+             "cut_on_low_energy": "downbeat", "cut_on_high_energy": "beat", "intro_lead_s": 6.0},
+  "speed": {"ramp_up_speed": 1.7, "ramp_up_s": 0.3, "slow_speed": 0.3, "slow_pre_s": 0.3, "slow_post_s": 0.45},
+  "effects": {
+    "shake": {"amplitude_px": 20, "decay_s": 0.3, "freq_hz": 11},
+    "zoom": {"punch": 1.16, "attack_s": 0.04, "release_s": 0.5},
+    "flash": {"strength": 0.25, "decay_s": 0.14},
+    "freeze": {"enabled": true, "duration_s": 0.4, "min_streak": 3},
+    "transitions": {"types": ["dip", "flash", "zoom"], "duration_s": 0.2},
+    "grain": {"enabled": true, "strength": 9}
+  },
+  "grade": {"contrast": 1.25, "saturation": 0.7, "gamma": 0.9, "brightness": -0.03,
+            "shadows": [0.05, -0.04, 0.12], "midtones": [0.03, -0.03, 0.06], "highlights": [0.02, -0.02, 0.04],
+            "vignette": 0.5, "sharpen": 0.3},
+  "overlay_style": {"accent": "#a259ff", "badge": "slam"},
+  "audio": {"game_gain_db": -7, "kill_boost_db": 6, "slowmo_audio": "pitch"}
+}

@@ -1,0 +1,14 @@
+{
+  "medal_db": "auto",
+  "music_dir": "music",
+  "output_dir": "output",
+  "cache_dir": "cache",
+  "encoder": "auto",
+  "ffmpeg_path": "auto",
+  "server_host": "127.0.0.1",
+  "server_port": 8765,
+  "parallel_segments": 3,
+  "kill_time_offset_s": 0.0,
+  "history_recent_montages": 3,
+  "font_file": "C:/Windows/Fonts/arialbd.ttf"
+}
