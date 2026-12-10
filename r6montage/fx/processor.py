@@ -300,7 +300,9 @@ class FrameRenderer:
         for gw, members, cam in groups:
             span = getattr(self, "last_span", 0.0)
             if self.p.blur_mode == "flow" and self.p.shutter > 0 and span > 1.15:
-                img = self.flow_blurred(src, float(np.mean([m[1] for m in members])), span)
+                # Each camera group covers gw of the shutter: blur content over that share only,
+                # so content motion is integrated exactly once across the whole shutter.
+                img = self.flow_blurred(src, float(np.mean([m[1] for m in members])), span * gw)
             elif len(members) == 1:
                 img = self.source_frame(src, members[0][1], single, slow=self.speed[n] < 0.95)
             else:
@@ -412,7 +414,15 @@ def render_audio(plan: SegmentPlan, video_path: str, audio_inputs: list[dict], s
         n = min(b - a + int(0.12 * AUDIO_SR), n_out - a)
         if n <= 0:
             continue
-        pos = (float(plan.tm.source_time(a / AUDIO_SR)) - a0) * AUDIO_SR + np.arange(n)
+        s_kill = float(plan.tm.source_time(a / AUDIO_SR))
+        pos = (s_kill - a0) * AUDIO_SR + np.arange(n)
+        # Hand-off: once the picture moves again, the retimed audio restarts at the kill instant
+        # and would replay what the ring already played. That stretch (source s_kill .. s_kill +
+        # ring length) is held at -12 dB and rises to full level as new material arrives.
+        ring_src = n / AUDIO_SR
+        after = slice(b, n_out)
+        rel = np.clip((src[after] / AUDIO_SR + a0 - s_kill) / ring_src, 0.0, 1.0)
+        out[after] *= (0.25 + 0.75 * rel * rel * (3 - 2 * rel))[:, None].astype(np.float32)
         x = np.linspace(0, 1, n)
         env = ((1 - x) ** 2).astype(np.float32)
         for c in range(2):

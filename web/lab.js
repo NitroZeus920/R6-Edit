@@ -48,7 +48,9 @@ async function loadBase(id) {
   if (!state.presets[id]) id = Object.keys(state.presets)[0];
   $("labBase").value = id;
   store.set("lab_base", id);
+  const gen = (L.baseGen = (L.baseGen || 0) + 1);
   const p = await api("/api/lab/preset/" + encodeURIComponent(id));
+  if (gen !== L.baseGen) return;          // a newer preset was chosen meanwhile
   L.base = { speed: p.speed, effects: p.effects };
   L.cur = store.get("lab_cur_" + id, null) || clone(L.base);
   if (p.custom) { $("labName").value = p.name; $("labDesc").value = p.description; }
@@ -136,8 +138,8 @@ function buildCards() {
       sw.checked = on;
       sw.onclick = (e) => e.stopPropagation();
       sw.onchange = () => {
-        changed(card.toggle, sw.checked);
         if (card.id === "speed_ramp") setPath(L.cur, ["speed", "enabled"], sw.checked);
+        changed(card.toggle, sw.checked);
         d.classList.toggle("on", sw.checked); d.classList.toggle("off", !sw.checked);
         sum.querySelector(".state").textContent = sw.checked ? "on" : "off";
       };
@@ -385,9 +387,8 @@ async function savePreset(overwrite = false) {
     if (!r.ok || data.error) throw new Error(data.error || r.statusText);
     await window.reloadPresets();
     fillBase();
-    $("labBase").value = data.id;
-    store.set("lab_base", data.id);
     store.set("lab_cur_" + data.id, null);
+    await loadBase(data.id);               // Reset now returns to the saved preset
     $("labSaveMsg").textContent = `Saved as "${name}". It is now in the montage preset list (marked ★).`;
   } catch (e) {
     $("labSaveMsg").textContent = "Could not save: " + e.message;

@@ -161,3 +161,33 @@ def test_schema_paths_exist_in_base_preset():
             section = base[c["path"][0]]
             if len(c["path"]) == 3:
                 assert c["path"][1] in section, c["path"]
+
+
+@pytest.mark.parametrize("bad", ["..\\other\\private", "../x", "a/b", "", "user_x.json"])
+def test_preset_ids_cannot_escape_the_preset_folder(bad):
+    with pytest.raises(FileNotFoundError):
+        config.load_preset(bad)
+
+
+def test_preview_cache_key_tracks_every_render_input():
+    p = lab.effective_preset("aggressive_velocity", {})
+    s = shot()
+    seg = lab.build_segment(s, p, fps=FPS)
+    spec = lab._spec({"shot_id": "s1"})
+    k = lab._key(spec, p, seg, [{"audio_index": 1, "gain_db": 0}], "amf", False)
+    p2 = lab.effective_preset("aggressive_velocity", {})
+    p2["audio"]["game_gain_db"] -= 3
+    p3 = lab.effective_preset("aggressive_velocity", {})
+    p3["pacing"]["context_pre_s"] += 0.5
+    seg3 = lab.build_segment(s, p3, fps=FPS)
+    assert k != lab._key(spec, p2, seg, [{"audio_index": 1, "gain_db": 0}], "amf", False)
+    assert k != lab._key(spec, p3, seg3, [{"audio_index": 1, "gain_db": 0}], "amf", False)
+    assert k != lab._key(spec, p, seg, [{"audio_index": 1, "gain_db": 0}], "cpu", False)
+    assert k != lab._key(spec, p, seg, [{"audio_index": 1, "gain_db": 0}], "amf", True)
+    assert k == lab._key(spec, p, seg, [{"audio_index": 1, "gain_db": 0}], "amf", False)
+
+
+def test_lab_refuses_v1_engine_presets(preset_dir):
+    (preset_dir / "user_old.json").write_text(json.dumps({"name": "Old", "description": "", "engine": "v1"}))
+    with pytest.raises(ValueError):
+        lab.effective_preset("user_old", {})

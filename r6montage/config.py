@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,6 +75,8 @@ def list_presets() -> dict[str, dict]:
 
 
 def _read_preset(preset_id: str) -> dict:
+    if not isinstance(preset_id, str) or not re.fullmatch(r"[A-Za-z0-9_\-]{1,64}", preset_id):
+        raise FileNotFoundError(f"Unknown preset '{preset_id}'")
     file = PRESET_DIR / f"{preset_id}.json"
     if not file.is_file():
         raise FileNotFoundError(f"Unknown preset '{preset_id}'")
@@ -85,6 +88,7 @@ def load_preset(preset_id: str) -> dict:
     so a custom preset only stores what it changes."""
     base_file = PRESET_DIR / "_base.json"
     base = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {}
+    _read_preset(preset_id)               # validates the id (and that it exists) up front
     chain, seen, pid = [], set(), preset_id
     while pid:
         if pid in seen or len(chain) > 8:

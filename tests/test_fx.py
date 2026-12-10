@@ -227,3 +227,22 @@ def test_shake_never_vanishes_or_aliases(freq):
         spec = np.abs(np.fft.rfft(np.pad(x - x.mean(), (0, 512)))) ** 2
         freqs = np.fft.rfftfreq(len(x) + 512, 1 / FPS)
         assert spec[freqs > curves.max_frequency_for(FPS) * 1.05].sum() < 0.08 * spec.sum()
+
+
+def test_freeze_ring_out_does_not_replay_the_shot_at_full_level(monkeypatch):
+    seg = make_segment()                                  # 0.3 s freeze at the kill (source 12.0)
+    plan = _plan(effects(freeze={"enabled": True}), seg)
+    sr = processor.AUDIO_SR
+
+    def fake_decode(path, idx, start, duration):
+        x = np.zeros((int((duration + 1) * sr), 2), np.float32)
+        k = int(round((12.0 - start) * sr))
+        x[k:k + 48] = 1.0
+        return x
+
+    monkeypatch.setattr(processor, "_decode_audio", fake_decode)
+    out = np.abs(processor.render_audio(plan, "x.mp4", [{"audio_index": 0, "gain_db": 0}], "varispeed")[:, 0])
+    t_imp = seg.impact_frame / FPS
+    first = out[: int((t_imp + 0.05) * sr)].max()
+    later = out[int((t_imp + 0.05) * sr):].max()
+    assert first > 0.9 and later < 0.3 * first          # any replay after the freeze is quiet

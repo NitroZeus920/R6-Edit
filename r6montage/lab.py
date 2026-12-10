@@ -15,6 +15,7 @@ import threading
 import time
 import traceback
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 
 from . import config, media, render, selection, tools
@@ -200,6 +201,8 @@ def find_shot(kills: list, preset: dict, shot_id: str, kill_index: int | None = 
 
 def effective_preset(base_id: str, overrides: dict | None) -> dict:
     p = load_preset(base_id)
+    if p.get("engine") != "v2":
+        raise ValueError(f"'{p['name']}' uses the old effects engine; the Effect Lab works with V2 presets only.")
     o = overrides or {}
     p["speed"] = deep_merge(p["speed"], o.get("speed") or {})
     p["effects"] = deep_merge(p["effects"], o.get("effects") or {})
@@ -314,10 +317,15 @@ def curves_payload(kills: list, req: dict) -> dict:
 
 # ----------------------------------------------------------------------------- rendering
 
-def _key(spec: dict, preset: dict, before: bool) -> str:
-    blob = json.dumps({"spec": spec, "effects": preset["effects"], "speed": preset["speed"],
-                       "grade": preset["grade"], "before": before, "v": render.PIPELINE_VERSION}, sort_keys=True,
-                      default=str)
+def _key(spec: dict, preset: dict, seg: Segment, audio_inputs: list, encoder: str, before: bool) -> str:
+    """Everything that changes the pixels or the sound: spec, the full resolved preset (minus its
+    name), the exact shot layout, the source file's identity, audio routing and the encoder."""
+    src = Path(seg.video_path)
+    st = src.stat() if src.is_file() else None
+    blob = json.dumps({"spec": spec, "preset": {k: v for k, v in preset.items() if k not in ("name", "description")},
+                       "seg": asdict(seg), "src": [str(src), st.st_size if st else 0, st.st_mtime_ns if st else 0],
+                       "audio": audio_inputs, "encoder": encoder, "before": before,
+                       "v": render.PIPELINE_VERSION}, sort_keys=True, default=str)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
@@ -327,14 +335,14 @@ def render_preview(kills: list, req: dict, settings: dict, *, before: bool = Fal
     p = plan(kills, req, before=before)
     spec, preset, seg, probe, sp = p["spec"], p["preset"], p["seg"], p["probe"], p["plan"]
     out_dir = cache_dir(settings, "lab", "previews")
-    out = out_dir / f"{'before' if before else 'after'}_{_key(spec, preset, before)}.mp4"
+    opts = render.RenderOptions(music_path="", audio={"game": spec["game_audio"], "mic": False, "discord": False})
+    audio_inputs = render._audio_inputs(probe, opts, preset["audio"])
+    encoder = tools.pick_encoder(settings.get("encoder", "auto"))
+    out = out_dir / f"{'before' if before else 'after'}_{_key(spec, preset, seg, audio_inputs, encoder, before)}.mp4"
     if out.is_file():
         return out
     w, h = PREVIEW_SIZE[spec["quality"]]
-    opts = render.RenderOptions(music_path="", audio={"game": spec["game_audio"], "mic": False, "discord": False})
-    audio_inputs = render._audio_inputs(probe, opts, preset["audio"])
     tmp_v, tmp_a = out_dir / (out.stem + ".v.mp4"), out_dir / (out.stem + ".wav")
-    encoder = tools.pick_encoder(settings.get("encoder", "auto"))
     try:
         processor.render_segment(seg, sp, preset=preset, src_w=probe["width"], src_h=probe["height"], out_w=w,
                                  out_h=h, vertical_mode="crop", encoder=encoder,

@@ -103,3 +103,25 @@ shake band limit (components folded into the band, never dropped).
   (`slowmo_mode: nearest`) or a two-frame blend (`blend`). No frames are synthesised and nothing
   is presented as true high-frame-rate footage. Motion blur uses optical flow measured between
   real neighbouring frames to smear moving content; static HUD pixels stay sharp.
+
+## 7. Codex review round 2 (final): outcome
+
+Codex confirmed all seven round-1 fixes as correct and found no critical defects. Its eight new findings
+were all confirmed and fixed:
+
+- Lab preview cache key now covers the full resolved preset, exact shot layout, source file
+  identity, audio routing and encoder (no stale previews).
+- Freeze ring-out hand-off: when the picture resumes, the already-heard stretch of the kill audio
+  is held at −12 dB and rises as new material arrives (tested: no full-level replay).
+- Flow blur per camera group covers only that group's share of the shutter (content motion is
+  integrated exactly once).
+- The Lab refuses presets that use the old engine instead of previewing them with a different
+  renderer.
+- Preset ids (including `extends` members) are restricted to plain names, so the preset API cannot
+  read JSON files outside `presets/`.
+- Lab UI: stale preset responses ignored; the speed-ramp switch persists both flags; Reset after
+  saving returns to the saved preset.
+
+Process note: on this Windows machine, Codex's sandbox rejected every shell command, including
+read-only `git diff`, and write mode never ran a command. Round 1 and round 2 reviews were done
+from embedded source; Claude implemented the Effect Lab after two failed Codex write attempts.
