@@ -51,6 +51,7 @@ class Segment:
     pieces: list[Piece] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)   # kills, segment-local seconds
     transition_in: dict = field(default_factory=lambda: {"type": "cut", "xfade": "fade", "frames": 0})
+    beats: list = field(default_factory=list)          # [(segment-local t, music energy)]
 
     @property
     def start_frame(self) -> int:

@@ -1,19 +1,73 @@
 {
   "name": "Minimal Beat Sync",
-  "description": "No gimmicks: kills land exactly on beats, straight cuts, subtle grade, no overlays.",
-  "selection": {"cluster_gap_s": 3.0, "story_min_streak": 5, "max_shots_per_play": 2},
-  "pacing": {"context_pre_s": 1.6, "context_post_s": 0.9, "min_shot_s": 1.2, "max_shot_s": 4.5,
-             "cut_on_low_energy": "beat", "cut_on_high_energy": "beat"},
-  "speed": {"enabled": false},
-  "effects": {
-    "speed_ramp": {"enabled": false},
-    "shake": {"enabled": false},
-    "zoom": {"enabled": false},
-    "flash": {"enabled": false},
-    "motion_blur": {"enabled": false},
-    "transitions": {"types": ["cut"], "duration_s": 0.0},
-    "overlays": {"enabled": false}
+  "description": "No gimmicks: kills land exactly on beats, real-time footage, straight cuts, subtle grade, no overlays. Every motion and light effect is off (pixel-identical to the source).",
+  "selection": {
+    "cluster_gap_s": 3.0,
+    "story_min_streak": 5,
+    "max_shots_per_play": 2
   },
-  "grade": {"contrast": 1.04, "saturation": 1.05, "sharpen": 0.2},
-  "audio": {"game_gain_db": -6, "kill_boost_db": 4}
+  "pacing": {
+    "context_pre_s": 1.6,
+    "context_post_s": 0.9,
+    "min_shot_s": 1.2,
+    "max_shot_s": 4.5,
+    "cut_on_low_energy": "beat",
+    "cut_on_high_energy": "beat"
+  },
+  "speed": {
+    "enabled": false,
+    "ease": "sine",
+    "ease_s": 0.22,
+    "slowmo_mode": "nearest"
+  },
+  "effects": {
+    "speed_ramp": {
+      "enabled": false
+    },
+    "motion_blur": {
+      "enabled": false
+    },
+    "zoom": {
+      "enabled": false
+    },
+    "shake": {
+      "enabled": false
+    },
+    "rotation": {
+      "enabled": false
+    },
+    "flash": {
+      "enabled": false
+    },
+    "bloom": {
+      "enabled": false
+    },
+    "chromatic": {
+      "enabled": false
+    },
+    "freeze": {
+      "enabled": false
+    },
+    "beat_pulse": {
+      "enabled": false
+    },
+    "transitions": {
+      "types": [
+        "cut"
+      ],
+      "duration_s": 0.0
+    },
+    "overlays": {
+      "enabled": false
+    }
+  },
+  "grade": {
+    "contrast": 1.04,
+    "saturation": 1.05,
+    "sharpen": 0.2
+  },
+  "audio": {
+    "game_gain_db": -6,
+    "kill_boost_db": 4
+  }
 }

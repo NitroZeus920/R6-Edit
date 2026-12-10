@@ -1,0 +1,60 @@
+# Effects Engine V2 — design record
+
+Lead: Claude. Independent reviewer: Codex (via the Codex plugin, code-only access: no Medal
+database, clip metadata, cache, music or video was shared with it).
+
+## 1. Why V1 effects look cheap (Claude's analysis, confirmed independently by Codex)
+
+| Effect | V1 implementation | Root cause |
+| --- | --- | --- |
+| Speed ramp | constant-speed pieces, `setpts` piecewise-linear (`timeline.solve_pieces`, `effects.retime_expr`) | speed *steps* (1 → 1.9 → 0.3 → 1.25 in one frame); 0.3× slow-mo shows each 30 fps frame 3–4 times |
+| Shake | decaying sines at 11–15 Hz | 15 Hz = Nyquist at 30 fps (horizontal motion vanishes on frame-aligned events), 19.6 Hz aliases to 10.4 Hz, vertical phase offset snaps the image by ~0.6 A on the first frame; reads as jitter, not camera impact |
+| Zoom punch | linear 1.5-frame attack, exponential release, plus static overscan and constant drift | velocity discontinuities, permanent crop of HUD even between kills |
+| Motion blur | fixed 3-frame `tmix` before retiming | ghost copies 33 ms apart, independent of speed or shutter; camera motion never blurred |
+| Flash | `eq` brightness offset + contrast cut | lifts blacks to grey (milky wash) instead of over-exposing |
+| Freeze | gap in timestamps filled by `fps` | dead stop with abrupt in/out, nothing moves |
+| All | every enabled effect on every kill, intensity only from streak | monotone; music energy not used |
+
+## 2. V2 architecture (agreed, with Codex's amendments)
+
+- **Curve planner + Python/OpenCV frame processor.** FFmpeg decodes the source range to a raw pipe,
+  Python renders each output frame from per-frame curves, FFmpeg applies geometry/grade/letterbox
+  (kept from V1) and encodes with AMF. Same code path for Effect Lab previews and final renders.
+  - *Codex challenged* that FFmpeg expressions are not inherently cheap-looking. Agreed in principle,
+    but noise-based shake, corner-based overscan and shutter sampling *through* the camera transform
+    are impractical as per-pixel expressions; measured cost of the Python path is acceptable (§4).
+- **Time map.** Continuous source time s(t) with eased speed transitions (symmetric in-out easing
+  preserves area). The integral is constrained directly: a smooth correction bump in the pre-impact
+  normal-speed region (not a rescale, which would leave a speed kink at the impact) makes
+  s(t_beat) = t_kill exactly. Freezes are explicit holds (speed eased to 0, then back).
+- **Shutter motion blur.** Each output frame integrates the source over its shutter interval
+  (configurable angle), *including the camera transform at sub-frame times*, so fast ramps, zoom
+  punches and shake get physically consistent directional/zoom blur from real frames only.
+  Deep slow-mo stays brief; frame blending or optical-flow interpolation is an explicit, labelled
+  slow-mo mode, never claimed as real frames.
+- **Camera.** One affine resample per (sub)frame: zoom (eased punch / damped spring), rotation
+  (small), translation shake from band-limited noise at 2–6 Hz with eased envelopes. Overscan is
+  computed from the transformed corners each frame and smoothed with an upper envelope so no
+  border ever shows and there is no zoom pumping. Crosshair stays at screen centre.
+- **Light.** Exposure flash = linear-light gain with filmic roll-off via per-frame LUT (blacks stay
+  black). Highlight bloom and chromatic aberration as sparse impact accents.
+- **Director.** Per kill: tier from streak, headshot, anchor, music energy at the impact, drop,
+  spacing to neighbouring kills. Each effect has activation rules (min tier, energy, cooldown) and
+  intensity scaling, so a lone kill gets a light touch and an ace on the drop gets the full
+  coordinated hit.
+- **Audio.** Game audio is resampled with the same s(t) (varispeed, exact sync); freezes get an
+  explicit tail/silence policy; music stays on the output clock.
+
+## 3. Acceptance gates (from Codex's proposal; measured in tests/benchmarks)
+
+| Area | Gate |
+| --- | --- |
+| Curves | s, v continuous; boundary speed mismatch < 1e-3×; no reversal |
+| Impact | kill frame within 0.5 output frame of the beat, after handles |
+| Camera | default translation ≤ 4 px/frame outside impact kicks, rotation ≤ 0.15°/frame; no snaps (jerk-bounded) |
+| Borders | zero uncovered pixels on bright synthetic edge test |
+| Neutral | all effects at zero intensity → output identical to the source frame (identity) |
+| Audio | marker error ≤ 10 ms; drift < 5 ms over 60 s |
+| Throughput | report 1/2/3-worker fps and peak memory; full pipeline ≥ 15 fps at 1080p30, memory < 6 GB |
+
+See `docs/codex/01_effects_audit.md` for Codex's full audit.

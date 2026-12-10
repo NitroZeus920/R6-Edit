@@ -1,22 +1,148 @@
 {
   "name": "Dark Phonk",
-  "description": "Crushed blacks, purple tint, grain, freeze frames on multikills and hard drops.",
-  "scoring": {"headshot": 8, "streak_bonus": {"3": 30, "4": 55, "5": 110}},
-  "selection": {"cluster_gap_s": 3.0, "story_min_streak": 4, "max_shots_per_play": 2},
-  "pacing": {"context_pre_s": 1.2, "context_post_s": 0.8, "min_shot_s": 1.0, "max_shot_s": 3.8,
-             "cut_on_low_energy": "downbeat", "cut_on_high_energy": "beat", "intro_lead_s": 6.0},
-  "speed": {"ramp_up_speed": 1.7, "ramp_up_s": 0.3, "slow_speed": 0.3, "slow_pre_s": 0.3, "slow_post_s": 0.45},
-  "effects": {
-    "shake": {"amplitude_px": 20, "decay_s": 0.3, "freq_hz": 11},
-    "zoom": {"punch": 1.16, "attack_s": 0.04, "release_s": 0.5},
-    "flash": {"strength": 0.25, "decay_s": 0.14},
-    "freeze": {"enabled": true, "duration_s": 0.4, "min_streak": 3},
-    "transitions": {"types": ["dip", "flash", "zoom"], "duration_s": 0.2},
-    "grain": {"enabled": true, "strength": 9}
+  "description": "Heavy and menacing: hard expo ramps, springy zoom that bounces on the kill, slow heavy wobble, purple-glow bloom, colour split and a crushed freeze on multikills; bass-heavy beats pulse the frame.",
+  "scoring": {
+    "headshot": 8,
+    "streak_bonus": {
+      "3": 30,
+      "4": 55,
+      "5": 110
+    }
   },
-  "grade": {"contrast": 1.25, "saturation": 0.7, "gamma": 0.9, "brightness": -0.03,
-            "shadows": [0.05, -0.04, 0.12], "midtones": [0.03, -0.03, 0.06], "highlights": [0.02, -0.02, 0.04],
-            "vignette": 0.5, "sharpen": 0.3},
-  "overlay_style": {"accent": "#a259ff", "badge": "slam"},
-  "audio": {"game_gain_db": -7, "kill_boost_db": 6, "slowmo_audio": "pitch"}
+  "selection": {
+    "cluster_gap_s": 3.0,
+    "story_min_streak": 4,
+    "max_shots_per_play": 2
+  },
+  "pacing": {
+    "context_pre_s": 1.2,
+    "context_post_s": 0.8,
+    "min_shot_s": 1.0,
+    "max_shot_s": 3.8,
+    "cut_on_low_energy": "downbeat",
+    "cut_on_high_energy": "beat",
+    "intro_lead_s": 6.0
+  },
+  "speed": {
+    "ramp_up_speed": 1.7,
+    "ramp_up_s": 0.3,
+    "slow_speed": 0.3,
+    "slow_pre_s": 0.3,
+    "slow_post_s": 0.45,
+    "post_speed": 1.0,
+    "ease": "expo",
+    "ease_s": 0.2,
+    "slowmo_mode": "blend"
+  },
+  "effects": {
+    "director": {
+      "intensity": 1.0,
+      "energy_weight": 0.5,
+      "drop_bonus": 0.35,
+      "cooldown_s": 0.4
+    },
+    "motion_blur": {
+      "shutter_deg": 180,
+      "max_samples": 8
+    },
+    "zoom": {
+      "amount": 0.1,
+      "attack_s": 0.05,
+      "release_s": 0.6,
+      "attack_ease": "cubic_out",
+      "release": "spring",
+      "spring_hz": 3.0,
+      "min_intensity": 0.35
+    },
+    "shake": {
+      "amplitude_px": 11,
+      "freq_hz": 2.8,
+      "duration_s": 0.6,
+      "kick_px": 8,
+      "kick_release_s": 0.22,
+      "rotation_deg": 0.6,
+      "min_intensity": 0.45
+    },
+    "rotation": {
+      "enabled": true,
+      "degrees": 2.0,
+      "release_s": 0.7,
+      "min_intensity": 0.85
+    },
+    "flash": {
+      "stops": 0.6,
+      "release_s": 0.25,
+      "min_intensity": 0.6
+    },
+    "bloom": {
+      "enabled": true,
+      "strength": 0.7,
+      "release_s": 0.4,
+      "min_intensity": 0.55
+    },
+    "chromatic": {
+      "enabled": true,
+      "amount_px": 4,
+      "release_s": 0.25,
+      "min_intensity": 0.65
+    },
+    "freeze": {
+      "enabled": true,
+      "duration_s": 0.4,
+      "min_streak": 3,
+      "desaturate": 0.7,
+      "flash_stops": 0.3,
+      "push_zoom": 0.04
+    },
+    "beat_pulse": {
+      "enabled": true,
+      "amount": 0.025,
+      "min_energy": 0.6,
+      "release_s": 0.25
+    },
+    "transitions": {
+      "types": [
+        "dip",
+        "flash",
+        "zoom"
+      ],
+      "duration_s": 0.2
+    },
+    "grain": {
+      "enabled": true,
+      "strength": 9
+    }
+  },
+  "grade": {
+    "contrast": 1.25,
+    "saturation": 0.7,
+    "gamma": 0.9,
+    "brightness": -0.03,
+    "shadows": [
+      0.05,
+      -0.04,
+      0.12
+    ],
+    "midtones": [
+      0.03,
+      -0.03,
+      0.06
+    ],
+    "highlights": [
+      0.02,
+      -0.02,
+      0.04
+    ],
+    "vignette": 0.5,
+    "sharpen": 0.3
+  },
+  "overlay_style": {
+    "accent": "#a259ff",
+    "badge": "slam"
+  },
+  "audio": {
+    "game_gain_db": -7,
+    "kill_boost_db": 6,
+    "slowmo_audio": "varispeed"
+  }
 }

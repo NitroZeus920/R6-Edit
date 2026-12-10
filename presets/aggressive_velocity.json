@@ -1,22 +1,125 @@
 {
   "name": "Aggressive Velocity",
-  "description": "Fast cuts on every beat, hard velocity ramps, heavy shake and zoom punches.",
-  "scoring": {"fast_kill_bonus": 22, "headshot": 8},
-  "selection": {"cluster_gap_s": 3.5, "story_min_streak": 5, "max_shots_per_play": 2},
-  "pacing": {"context_pre_s": 1.0, "context_post_s": 0.6, "min_shot_s": 0.9, "max_shot_s": 3.2,
-             "cut_on_low_energy": "beat", "cut_on_high_energy": "beat", "intro_lead_s": 5.0},
-  "speed": {"ramp_up_speed": 1.9, "ramp_up_s": 0.35, "slow_speed": 0.3, "slow_pre_s": 0.28, "slow_post_s": 0.3,
-            "post_speed": 1.25},
-  "effects": {
-    "shake": {"amplitude_px": 24, "decay_s": 0.25, "freq_hz": 15},
-    "zoom": {"punch": 1.2, "attack_s": 0.05, "release_s": 0.35},
-    "flash": {"strength": 0.38, "decay_s": 0.1},
-    "motion_blur": {"speed_threshold": 1.2, "frames": 3},
-    "freeze": {"enabled": true, "duration_s": 0.25, "min_streak": 4},
-    "transitions": {"types": ["flash", "zoom", "whip", "cut"], "duration_s": 0.17}
+  "description": "High-tempo velocity edit: sharp eased ramps into deep slow-mo, punchy zoom and kick on most kills, rotation and chromatic split only on big multikills, pulses on loud beats.",
+  "scoring": {
+    "fast_kill_bonus": 22,
+    "headshot": 8
   },
-  "grade": {"contrast": 1.16, "saturation": 1.3, "gamma": 0.96, "highlights": [0.04, 0.0, -0.04],
-            "shadows": [-0.03, 0.0, 0.05], "vignette": 0.25, "sharpen": 0.45},
-  "overlay_style": {"accent": "#ff2d55", "badge": "slam"},
-  "audio": {"game_gain_db": -6, "kill_boost_db": 6, "slowmo_audio": "pitch"}
+  "selection": {
+    "cluster_gap_s": 3.5,
+    "story_min_streak": 5,
+    "max_shots_per_play": 2
+  },
+  "pacing": {
+    "context_pre_s": 1.0,
+    "context_post_s": 0.6,
+    "min_shot_s": 0.9,
+    "max_shot_s": 3.2,
+    "cut_on_low_energy": "beat",
+    "cut_on_high_energy": "beat",
+    "intro_lead_s": 5.0
+  },
+  "speed": {
+    "ramp_up_speed": 1.9,
+    "ramp_up_s": 0.35,
+    "slow_speed": 0.3,
+    "slow_pre_s": 0.28,
+    "slow_post_s": 0.3,
+    "post_speed": 1.25,
+    "ease": "cubic",
+    "ease_s": 0.16,
+    "slowmo_mode": "blend"
+  },
+  "effects": {
+    "director": {
+      "intensity": 1.1,
+      "energy_weight": 0.6,
+      "cooldown_s": 0.3
+    },
+    "motion_blur": {
+      "shutter_deg": 216,
+      "max_samples": 8
+    },
+    "zoom": {
+      "amount": 0.12,
+      "attack_s": 0.06,
+      "release_s": 0.38,
+      "attack_ease": "cubic_out",
+      "min_intensity": 0.3
+    },
+    "shake": {
+      "amplitude_px": 13,
+      "freq_hz": 5.0,
+      "duration_s": 0.4,
+      "kick_px": 10,
+      "kick_release_s": 0.16,
+      "rotation_deg": 0.5,
+      "min_intensity": 0.4
+    },
+    "rotation": {
+      "enabled": true,
+      "degrees": 1.5,
+      "release_s": 0.5,
+      "min_intensity": 0.8
+    },
+    "flash": {
+      "stops": 1.1,
+      "release_s": 0.18,
+      "min_intensity": 0.5
+    },
+    "chromatic": {
+      "enabled": true,
+      "amount_px": 6,
+      "release_s": 0.18,
+      "min_intensity": 0.75
+    },
+    "freeze": {
+      "enabled": true,
+      "duration_s": 0.25,
+      "min_streak": 4,
+      "desaturate": 0.3,
+      "push_zoom": 0.05
+    },
+    "beat_pulse": {
+      "enabled": true,
+      "amount": 0.02,
+      "min_energy": 0.65,
+      "release_s": 0.18
+    },
+    "transitions": {
+      "types": [
+        "flash",
+        "zoom",
+        "whip",
+        "cut"
+      ],
+      "duration_s": 0.17
+    }
+  },
+  "grade": {
+    "contrast": 1.16,
+    "saturation": 1.3,
+    "gamma": 0.96,
+    "highlights": [
+      0.04,
+      0.0,
+      -0.04
+    ],
+    "shadows": [
+      -0.03,
+      0.0,
+      0.05
+    ],
+    "vignette": 0.25,
+    "sharpen": 0.45
+  },
+  "overlay_style": {
+    "accent": "#ff2d55",
+    "badge": "slam"
+  },
+  "audio": {
+    "game_gain_db": -6,
+    "kill_boost_db": 6,
+    "slowmo_audio": "varispeed"
+  }
 }

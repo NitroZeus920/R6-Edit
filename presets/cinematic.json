@@ -1,24 +1,135 @@
 {
   "name": "Cinematic",
-  "description": "Longer shots, smooth slow motion, teal-orange grade, letterbox and soft transitions.",
-  "scoring": {"fast_kill_bonus": 8, "streak_bonus": {"3": 30, "4": 55, "5": 110}},
-  "selection": {"cluster_gap_s": 2.5, "story_min_streak": 3, "max_shots_per_play": 3, "order": "build"},
-  "pacing": {"context_pre_s": 2.4, "context_post_s": 1.4, "min_shot_s": 2.0, "max_shot_s": 6.5,
-             "cut_on_low_energy": "downbeat", "cut_on_high_energy": "downbeat", "intro_lead_s": 12.0},
-  "speed": {"ramp_up_speed": 1.0, "ramp_up_s": 0.0, "slow_speed": 0.35, "slow_pre_s": 0.4, "slow_post_s": 0.6,
-            "slowmo_mode": "blend"},
-  "effects": {
-    "shake": {"amplitude_px": 6, "decay_s": 0.3, "freq_hz": 8},
-    "zoom": {"punch": 1.06, "attack_s": 0.25, "release_s": 1.0, "drift": 1.06},
-    "flash": {"enabled": false},
-    "motion_blur": {"enabled": true},
-    "freeze": {"enabled": true, "duration_s": 0.5, "min_streak": 4},
-    "transitions": {"types": ["dissolve", "dip"], "duration_s": 0.5},
-    "letterbox": {"enabled": true, "ratio": 2.39},
-    "grain": {"enabled": true, "strength": 5}
+  "description": "Slow and weighty: long eased slow-motion, heavy 270\u00b0 shutter blur, gentle push-ins, highlight bloom and a desaturated freeze on the best multikills. No flashes, almost no shake.",
+  "scoring": {
+    "fast_kill_bonus": 8,
+    "streak_bonus": {
+      "3": 30,
+      "4": 55,
+      "5": 110
+    }
   },
-  "grade": {"contrast": 1.1, "saturation": 0.95, "gamma": 1.02, "shadows": [-0.06, 0.0, 0.08],
-            "highlights": [0.08, 0.02, -0.06], "vignette": 0.35, "sharpen": 0.15},
-  "overlay_style": {"accent": "#f2b84b", "font": "Oswald", "badge": "fade"},
-  "audio": {"game_gain_db": -9, "kill_boost_db": 4, "duck_db": 3, "slowmo_audio": "echo"}
+  "selection": {
+    "cluster_gap_s": 2.5,
+    "story_min_streak": 3,
+    "max_shots_per_play": 3,
+    "order": "build"
+  },
+  "pacing": {
+    "context_pre_s": 2.4,
+    "context_post_s": 1.4,
+    "min_shot_s": 2.0,
+    "max_shot_s": 6.5,
+    "cut_on_low_energy": "downbeat",
+    "cut_on_high_energy": "downbeat",
+    "intro_lead_s": 12.0
+  },
+  "speed": {
+    "ramp_up_speed": 1.0,
+    "ramp_up_s": 0.0,
+    "slow_speed": 0.35,
+    "slow_pre_s": 0.4,
+    "slow_post_s": 0.6,
+    "post_speed": 1.0,
+    "ease": "quint",
+    "ease_s": 0.35,
+    "slowmo_mode": "blend"
+  },
+  "effects": {
+    "director": {
+      "intensity": 0.9,
+      "energy_weight": 0.3,
+      "cooldown_s": 0.6
+    },
+    "motion_blur": {
+      "shutter_deg": 270,
+      "max_samples": 10
+    },
+    "zoom": {
+      "amount": 0.045,
+      "attack_s": 0.3,
+      "release_s": 1.2,
+      "attack_ease": "sine",
+      "release": "sine",
+      "min_intensity": 0.45
+    },
+    "shake": {
+      "amplitude_px": 4,
+      "freq_hz": 2.2,
+      "duration_s": 0.7,
+      "kick_px": 0,
+      "rotation_deg": 0.15,
+      "min_intensity": 0.85
+    },
+    "rotation": {
+      "enabled": false
+    },
+    "flash": {
+      "enabled": false
+    },
+    "bloom": {
+      "enabled": true,
+      "strength": 0.6,
+      "release_s": 0.7,
+      "min_intensity": 0.5
+    },
+    "chromatic": {
+      "enabled": false
+    },
+    "freeze": {
+      "enabled": true,
+      "duration_s": 0.5,
+      "min_streak": 4,
+      "desaturate": 0.6,
+      "push_zoom": 0.03,
+      "push_release_s": 0.6,
+      "flash_stops": 0.0
+    },
+    "beat_pulse": {
+      "enabled": false
+    },
+    "transitions": {
+      "types": [
+        "dissolve",
+        "dip"
+      ],
+      "duration_s": 0.5
+    },
+    "letterbox": {
+      "enabled": true,
+      "ratio": 2.39
+    },
+    "grain": {
+      "enabled": true,
+      "strength": 5
+    }
+  },
+  "grade": {
+    "contrast": 1.1,
+    "saturation": 0.95,
+    "gamma": 1.02,
+    "shadows": [
+      -0.06,
+      0.0,
+      0.08
+    ],
+    "highlights": [
+      0.08,
+      0.02,
+      -0.06
+    ],
+    "vignette": 0.35,
+    "sharpen": 0.15
+  },
+  "overlay_style": {
+    "accent": "#f2b84b",
+    "font": "Oswald",
+    "badge": "fade"
+  },
+  "audio": {
+    "game_gain_db": -9,
+    "kill_boost_db": 4,
+    "duck_db": 3,
+    "slowmo_audio": "varispeed"
+  }
 }

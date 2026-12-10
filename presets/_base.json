@@ -4,7 +4,12 @@
   "scoring": {
     "kill": 10,
     "headshot": 6,
-    "streak_bonus": {"2": 4, "3": 25, "4": 45, "5": 90},
+    "streak_bonus": {
+      "2": 4,
+      "3": 25,
+      "4": 45,
+      "5": 90
+    },
     "fast_kill_window_s": 3.0,
     "fast_kill_bonus": 14,
     "recently_used_penalty": 60,
@@ -30,35 +35,152 @@
     "enabled": true,
     "pre_speed": 1.0,
     "ramp_up_speed": 1.5,
-    "ramp_up_s": 0.3,
-    "slow_speed": 0.4,
-    "slow_pre_s": 0.3,
-    "slow_post_s": 0.4,
+    "ramp_up_s": 0.35,
+    "slow_speed": 0.5,
+    "slow_pre_s": 0.25,
+    "slow_post_s": 0.35,
     "post_speed": 1.0,
-    "slowmo_mode": "duplicate"
+    "ease": "sine",
+    "ease_s": 0.22,
+    "slowmo_mode": "blend"
   },
   "effects": {
-    "speed_ramp": {"enabled": true},
-    "shake": {"enabled": true, "amplitude_px": 14, "decay_s": 0.22, "freq_hz": 13},
-    "zoom": {"enabled": true, "punch": 1.12, "attack_s": 0.06, "release_s": 0.45, "drift": 1.03},
-    "flash": {"enabled": true, "strength": 0.3, "decay_s": 0.12},
-    "motion_blur": {"enabled": true, "speed_threshold": 1.25, "frames": 3},
-    "freeze": {"enabled": false, "duration_s": 0.35, "min_streak": 3},
-    "transitions": {"enabled": true, "types": ["cut", "flash", "zoom"], "duration_s": 0.2},
-    "color_grade": {"enabled": true},
-    "beat_sync": {"enabled": true},
-    "overlays": {"enabled": true},
-    "letterbox": {"enabled": false, "ratio": 2.39},
-    "grain": {"enabled": false, "strength": 6}
+    "director": {
+      "intensity": 1.0,
+      "energy_weight": 0.5,
+      "headshot_bonus": 0.08,
+      "drop_bonus": 0.25,
+      "non_anchor_scale": 0.6,
+      "cooldown_s": 0.35,
+      "cooldown_scale": 0.5
+    },
+    "speed_ramp": {
+      "enabled": true
+    },
+    "motion_blur": {
+      "enabled": true,
+      "shutter_deg": 180,
+      "max_samples": 8,
+      "mode": "flow"
+    },
+    "zoom": {
+      "enabled": true,
+      "amount": 0.08,
+      "attack_s": 0.1,
+      "release_s": 0.5,
+      "attack_ease": "sine",
+      "release": "exp",
+      "min_intensity": 0.3,
+      "intensity_scaling": 1.0
+    },
+    "shake": {
+      "enabled": true,
+      "amplitude_px": 9,
+      "rotation_deg": 0.35,
+      "freq_hz": 3.5,
+      "duration_s": 0.45,
+      "decay": "exp",
+      "kick_px": 6,
+      "kick_release_s": 0.18,
+      "attack_s": 0.04,
+      "min_intensity": 0.45,
+      "intensity_scaling": 1.0
+    },
+    "rotation": {
+      "enabled": false,
+      "degrees": 1.2,
+      "attack_s": 0.08,
+      "release_s": 0.6,
+      "attack_ease": "cubic_out",
+      "min_intensity": 0.7,
+      "intensity_scaling": 1.0
+    },
+    "flash": {
+      "enabled": true,
+      "stops": 0.9,
+      "attack_s": 0.033,
+      "release_s": 0.22,
+      "release": "exp",
+      "min_intensity": 0.55,
+      "intensity_scaling": 1.0
+    },
+    "bloom": {
+      "enabled": false,
+      "strength": 0.5,
+      "release_s": 0.35,
+      "min_intensity": 0.6,
+      "intensity_scaling": 1.0
+    },
+    "chromatic": {
+      "enabled": false,
+      "amount_px": 5,
+      "release_s": 0.2,
+      "min_intensity": 0.7,
+      "intensity_scaling": 1.0
+    },
+    "freeze": {
+      "enabled": false,
+      "duration_s": 0.35,
+      "min_streak": 3,
+      "push_zoom": 0.04,
+      "push_release_s": 0.35,
+      "desaturate": 0.45,
+      "desat_release_s": 0.25,
+      "flash_stops": 0.5
+    },
+    "beat_pulse": {
+      "enabled": false,
+      "amount": 0.015,
+      "min_energy": 0.7,
+      "release_s": 0.22
+    },
+    "transitions": {
+      "enabled": true,
+      "types": [
+        "cut",
+        "flash",
+        "zoom"
+      ],
+      "duration_s": 0.2
+    },
+    "color_grade": {
+      "enabled": true
+    },
+    "beat_sync": {
+      "enabled": true
+    },
+    "overlays": {
+      "enabled": true
+    },
+    "letterbox": {
+      "enabled": false,
+      "ratio": 2.39
+    },
+    "grain": {
+      "enabled": false,
+      "strength": 6
+    }
   },
   "grade": {
     "contrast": 1.08,
     "saturation": 1.15,
     "gamma": 1.0,
     "brightness": 0.0,
-    "shadows": [0, 0, 0],
-    "midtones": [0, 0, 0],
-    "highlights": [0, 0, 0],
+    "shadows": [
+      0,
+      0,
+      0
+    ],
+    "midtones": [
+      0,
+      0,
+      0
+    ],
+    "highlights": [
+      0,
+      0,
+      0
+    ],
     "vignette": 0.0,
     "sharpen": 0.3
   },
@@ -77,8 +199,9 @@
     "discord_gain_db": -6,
     "kill_boost_db": 5,
     "duck_db": 6,
-    "slowmo_audio": "echo",
+    "slowmo_audio": "varispeed",
     "target_lufs": -14,
     "true_peak_db": -1.0
-  }
+  },
+  "engine": "v2"
 }

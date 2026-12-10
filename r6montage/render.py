@@ -20,10 +20,10 @@ from . import audio_mix, effects, history, library, media, medal, music, overlay
 from .config import cache_dir, deep_merge, load_preset, load_settings, resolve_dir
 from .timeline import Timeline, build_timeline
 
-PIPELINE_VERSION = 5
+PIPELINE_VERSION = 6
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440)}
-EFFECT_KEYS = ["speed_ramp", "shake", "zoom", "flash", "motion_blur", "freeze", "transitions", "color_grade",
-               "beat_sync", "overlays", "letterbox", "grain"]
+EFFECT_KEYS = ["speed_ramp", "shake", "zoom", "flash", "motion_blur", "freeze", "rotation", "chromatic", "bloom",
+               "beat_pulse", "transitions", "color_grade", "beat_sync", "overlays", "letterbox", "grain"]
 
 
 class Cancelled(Exception):
@@ -192,6 +192,25 @@ def _run_ffmpeg(cmd: list[str], progress: Progress | None = None, total_s: float
         raise tools.ToolError("ffmpeg failed:\n" + "".join(err_lines[-15:]))
 
 
+def annotate_music(tl: Timeline, analysis: dict) -> None:
+    """Give the effect director the music context of every kill: energy and drop hits."""
+    curve, step = analysis["energy_curve"], analysis["energy_curve_step"]
+
+    def energy(song_t: float) -> float:
+        i = min(max(int(song_t / step), 0), len(curve) - 1) if curve else 0
+        return float(curve[i]) if curve else 0.5
+
+    m0 = tl.music.get("start", 0.0)
+    for seg in tl.segments:
+        start = seg.start_frame / tl.fps
+        for ev in seg.events:
+            g = start + ev["t"]
+            ev["energy"] = round(energy(m0 + g), 3)
+            ev["drop"] = any(abs(g - d) <= 1.0 / tl.fps for d in tl.drops)
+        dur = seg.frames / tl.fps
+        seg.beats = [(round(b - start, 4), round(energy(m0 + b), 3)) for b in tl.beats if 0 <= b - start <= dur]
+
+
 def render_segment(seg, *, opts: RenderOptions, preset: dict, tl: Timeline, encoder: str, work: Path,
                    progress: Progress | None = None) -> tuple[Path, Path]:
     probe = media.probe_clip(seg.video_path)
@@ -200,6 +219,7 @@ def render_segment(seg, *, opts: RenderOptions, preset: dict, tl: Timeline, enco
     spec = {
         "v": PIPELINE_VERSION, "seg": asdict(seg), "w": tl.width, "h": tl.height, "fps": tl.fps,
         "effects": preset["effects"], "grade": preset["grade"], "speed": preset["speed"],
+        "engine": preset.get("engine", "v1"),
         "audio": audio_inputs, "slowmo_audio": preset["audio"].get("slowmo_audio"), "vm": opts.vertical_mode,
         "enc": encoder, "q": opts.mode, "src": probe["key"],
     }
@@ -207,6 +227,20 @@ def render_segment(seg, *, opts: RenderOptions, preset: dict, tl: Timeline, enco
     key = hashlib.sha1(json.dumps(spec, sort_keys=True, default=str).encode()).hexdigest()[:20]
     vid, wav = work / f"seg_{key}.mp4", work / f"seg_{key}.wav"
     if vid.is_file() and wav.is_file() and vid.stat().st_size > 0:
+        return vid, wav
+    if preset.get("engine") == "v2":
+        from .fx import processor
+        plan_v2 = processor.plan_segment(seg, preset["effects"], preset["speed"], fps=tl.fps, src_w=probe["width"],
+                                         src_h=probe["height"], src_fps=probe.get("fps") or 30.0,
+                                         beats=[b for b, _ in seg.beats], beat_energy=[e for _, e in seg.beats])
+        tmp_v, tmp_a = work / f"seg_{key}.tmp.mp4", work / f"seg_{key}.tmp.wav"
+        processor.render_segment(seg, plan_v2, preset=preset, src_w=probe["width"], src_h=probe["height"],
+                                 out_w=tl.width, out_h=tl.height, vertical_mode=opts.vertical_mode, encoder=encoder,
+                                 quality="intermediate" if final_q else "preview", audio_inputs=audio_inputs,
+                                 video_out=tmp_v, audio_out=tmp_a, work=work,
+                                 cancel=progress.cancel_event if progress else None)
+        tmp_v.replace(vid)
+        tmp_a.replace(wav)
         return vid, wav
     moving = [p for p in seg.pieces if p.src_end > p.src_start] or seg.pieces
     s0 = max(min(p.src_start for p in moving) - 0.25, 0.0)
@@ -272,6 +306,7 @@ def render(opts: RenderOptions, progress: Progress | None = None, settings: dict
     planned = plan(opts, progress, settings)
     tl: Timeline = planned["timeline"]
     preset = planned["preset"]
+    annotate_music(tl, planned["analysis"])
     encoder = tools.pick_encoder(opts.encoder or settings.get("encoder", "auto"))
     progress.log(f"Encoder: {'AMD AMF (GPU)' if encoder == 'amf' else 'libx264 (CPU)'}")
     work = cache_dir(settings, "segments")

@@ -63,7 +63,7 @@ def camera_filter(events: list[dict], duration: float, src_w: int, src_h: int, f
     amp_max = 0.0
     shake_x, shake_y = [], []
     if use_shake:
-        f, decay = shake["freq_hz"], shake["decay_s"]
+        f, decay = shake.get("freq_hz", 6), shake.get("decay_s", shake.get("duration_s", 0.45) * 0.5)  # V1 or V2 keys
         for ev in events:
             amp = shake["amplitude_px"] * (1 + 0.25 * (ev["streak"] - 1)) * (1.0 if ev["anchor"] else 0.6)
             amp = min(amp, shake["amplitude_px"] * 2)
@@ -80,7 +80,7 @@ def camera_filter(events: list[dict], duration: float, src_w: int, src_h: int, f
     if use_zoom:
         punches = []
         for ev in events:
-            strength = (zoom["punch"] - 1) * (1.0 if ev["anchor"] else 0.5)
+            strength = (zoom.get("punch", 1 + zoom.get("amount", 0.08)) - 1) * (1.0 if ev["anchor"] else 0.5)
             punches.append(f"{_f(strength)}*{_env(ev['t'], zoom['attack_s'], zoom['release_s'], t)}")
         z_terms.append(f"(1+{'+'.join(punches)})")
     z = "*".join(z_terms)
@@ -199,7 +199,8 @@ def segment_graph(seg: Segment, *, fps: int, width: int, height: int, src_w: int
     flash_cfg = fx["flash"]
     if flash_cfg.get("enabled"):
         anchors = [ev["t"] for ev in seg.events if ev["anchor"]]
-        ff = flash_filter(anchors, flash_cfg["strength"], flash_cfg["decay_s"])
+        ff = flash_filter(anchors, flash_cfg.get("strength", 0.25 * flash_cfg.get("stops", 1.0)),
+                          flash_cfg.get("decay_s", flash_cfg.get("release_s", 0.2) * 0.6))
         if ff:
             post.append(ff)
     post += grade_filters(preset["grade"], fx["grain"], fx["color_grade"].get("enabled", True))

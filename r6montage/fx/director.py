@@ -1,0 +1,247 @@
+"""The effect director: decides which effects fire on which kill, and how strongly, then turns
+those decisions into continuous per-frame curves (camera and light).
+
+Intensity of a kill ("hit") comes from its streak, headshot, whether it is the shot's anchor kill,
+the music energy at that moment, whether it lands on a drop, and how close the previous hit was
+(cooldown). Every effect has an activation threshold, so a lone body-shot kill gets a light touch
+while an ace on the drop gets the full coordinated impact.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from . import curves
+
+STREAK_BASE = {1: 0.35, 2: 0.5, 3: 0.7, 4: 0.85, 5: 1.0}
+
+
+@dataclass
+class Hit:
+    t: float              # segment-local output time of the kill frame
+    intensity: float      # 0 .. ~1.3
+    streak: int
+    anchor: bool
+    headshot: bool
+    drop: bool
+    approximate: bool
+    seed: int
+    fired: dict = field(default_factory=dict)   # effect -> scaled amount actually used
+
+
+def hit_intensity(ev: dict, cfg: dict) -> float:
+    d = cfg.get("director", {})
+    base = STREAK_BASE.get(min(int(ev.get("streak", 1)), 5), 0.35)
+    if ev.get("headshot"):
+        base += d.get("headshot_bonus", 0.08)
+    if not ev.get("anchor", True):
+        base *= d.get("non_anchor_scale", 0.6)
+    energy = ev.get("energy")
+    if energy is not None:
+        w = d.get("energy_weight", 0.5)
+        base *= (1 - w / 2) + w * float(energy)
+    if ev.get("drop"):
+        base += d.get("drop_bonus", 0.25)
+    return float(np.clip(base * d.get("intensity", 1.0), 0.0, 1.4))
+
+
+def plan_hits(events: list[dict], cfg: dict) -> list[Hit]:
+    d = cfg.get("director", {})
+    cooldown = d.get("cooldown_s", 0.35)
+    hits: list[Hit] = []
+    last_t = -1e9
+    for i, ev in enumerate(sorted(events, key=lambda e: e["t"])):
+        inten = hit_intensity(ev, cfg)
+        if ev["t"] - last_t < cooldown:
+            inten *= d.get("cooldown_scale", 0.5)   # rapid follow-up kills: lighter, not stacked
+        hits.append(Hit(t=float(ev["t"]), intensity=inten, streak=int(ev.get("streak", 1)),
+                        anchor=bool(ev.get("anchor", True)), headshot=bool(ev.get("headshot")),
+                        drop=bool(ev.get("drop")), approximate=bool(ev.get("approximate")),
+                        seed=1000 + 17 * i + int(ev["t"] * 1000) % 997))
+        last_t = ev["t"]
+    return hits
+
+
+def _active(effect: dict, hit: Hit) -> float:
+    """Scaled amount (0 = does not fire) for one effect on one hit."""
+    if not effect.get("enabled"):
+        return 0.0
+    if hit.intensity < effect.get("min_intensity", 0.0):
+        return 0.0
+    if hit.streak < effect.get("min_streak", 1):
+        return 0.0
+    if effect.get("anchor_only") and not hit.anchor:
+        return 0.0
+    scale = effect.get("intensity_scaling", 1.0)  # 0: fixed amount, 1: proportional to intensity
+    return (1 - scale) + scale * hit.intensity
+
+
+@dataclass
+class Camera:
+    zoom: np.ndarray
+    rot: np.ndarray      # degrees
+    tx: np.ndarray       # source pixels
+    ty: np.ndarray
+
+
+class ShotDirector:
+    """Curves for one segment. All times are segment-local output seconds."""
+
+    def __init__(self, events: list[dict], effects: dict, *, duration: float, fps: int, src_w: int, src_h: int,
+                 beats: list[float] | None = None, beat_energy: list[float] | None = None,
+                 freezes: list[tuple[float, float]] | None = None):
+        self.fx, self.duration, self.fps = effects, duration, fps
+        self.src_w, self.src_h = src_w, src_h
+        self.hits = plan_hits(events, effects)
+        self.beats = beats or []
+        self.beat_energy = beat_energy or [0.0] * len(self.beats)
+        self.freezes = freezes or []
+        for h in self.hits:
+            for name in ("zoom", "shake", "rotation", "flash", "bloom", "chromatic"):
+                amt = _active(effects.get(name, {}), h)
+                if amt:
+                    h.fired[name] = round(amt, 3)
+        self._zoom_margin_cache: tuple | None = None
+
+    # ------------------------------------------------------------------ camera
+    def _attack(self, cfg: dict, hit: Hit) -> float:
+        a = cfg.get("attack_s", 0.06)
+        return a * (2.0 if hit.approximate else 1.0)   # approximate timestamps: softer onset
+
+    def raw_camera(self, t) -> Camera:
+        t = np.asarray(t, dtype=np.float64)
+        zoom = np.ones_like(t)
+        rot = np.zeros_like(t)
+        tx = np.zeros_like(t)
+        ty = np.zeros_like(t)
+        z_cfg, s_cfg, r_cfg = self.fx.get("zoom", {}), self.fx.get("shake", {}), self.fx.get("rotation", {})
+        max_f = curves.max_frequency_for(self.fps)
+        for h in self.hits:
+            if "zoom" in h.fired:
+                amt = z_cfg.get("amount", 0.1) * h.fired["zoom"]
+                if z_cfg.get("release", "exp") == "spring":
+                    env = curves.pulse(t, h.t - self._attack(z_cfg, h) * 0.5, self._attack(z_cfg, h),
+                                       z_cfg.get("release_s", 0.45), z_cfg.get("attack_ease", "cubic_out"), "exp")
+                    env = env + 0.12 * curves.damped_spring(t, h.t + self._attack(z_cfg, h),
+                                                            z_cfg.get("spring_hz", 3.0), 0.35) * (t > h.t)
+                else:
+                    env = curves.pulse(t, h.t - self._attack(z_cfg, h) * 0.5, self._attack(z_cfg, h),
+                                       z_cfg.get("release_s", 0.45), z_cfg.get("attack_ease", "cubic_out"),
+                                       z_cfg.get("release", "exp"))
+                zoom *= 1 + amt * env
+            if "shake" in h.fired:
+                amt = h.fired["shake"]
+                f = min(s_cfg.get("freq_hz", 4.5), max_f * 0.8)
+                # At least 2.5 frames of rise: a shake that starts within one frame reads as a snap.
+                # The kick (below) carries the impact; the noise is the residual vibration that
+                # follows it, starting a frame later with a 3-frame rise (no snap, no sign fight).
+                rise = max(self._attack(s_cfg, h), 3.0 / self.fps)
+                env = curves.pulse(t, h.t + 1.0 / self.fps, rise, s_cfg.get("duration_s", 0.5), "sine",
+                                   s_cfg.get("decay", "exp"))
+                ampx = s_cfg.get("amplitude_px", 12) * amt * self.src_w / 1920
+                tx += ampx * env * curves.smooth_noise(t, h.seed, f, max_hz=max_f * 0.65)
+                ty += 0.75 * ampx * env * curves.smooth_noise(t, h.seed + 1, f * 1.13, max_hz=max_f * 0.65)
+                # A single directional kick on the hit (recoil feel), eased so it never snaps.
+                kick = s_cfg.get("kick_px", 0.0) * amt * self.src_w / 1920
+                if kick:
+                    k_env = curves.pulse(t, h.t - 1.5 / self.fps, 3.0 / self.fps, s_cfg.get("kick_release_s", 0.18),
+                                         "sine", "sine")
+                    ang = (h.seed % 360) * math.pi / 180
+                    tx += kick * k_env * math.cos(ang) * 0.4
+                    ty += kick * k_env * (0.8 + 0.2 * math.sin(ang))
+                if s_cfg.get("rotation_deg", 0):
+                    rot += s_cfg["rotation_deg"] * amt * env * curves.smooth_noise(t, h.seed + 2, f * 0.8, max_hz=max_f * 0.65)
+            if "rotation" in h.fired:
+                amt = r_cfg.get("degrees", 1.0) * h.fired["rotation"] * (1 if h.seed % 2 else -1)
+                env = curves.pulse(t, h.t - self._attack(r_cfg, h) * 0.5, self._attack(r_cfg, h),
+                                   r_cfg.get("release_s", 0.6), r_cfg.get("attack_ease", "cubic_out"), "exp")
+                rot += amt * env
+        bp = self.fx.get("beat_pulse", {})
+        if bp.get("enabled"):
+            for b, e in zip(self.beats, self.beat_energy):
+                if e >= bp.get("min_energy", 0.7) and not any(abs(b - h.t) < 0.25 for h in self.hits):
+                    zoom *= 1 + bp.get("amount", 0.015) * e * curves.pulse(t, b - 0.02, 0.04,
+                                                                           bp.get("release_s", 0.22), "sine", "exp")
+        fz = self.fx.get("freeze", {})
+        for a, b in self.freezes:
+            push = fz.get("push_zoom", 0.0)
+            if push:
+                x = np.clip((t - a) / max(b - a, 1e-3), 0, 1)
+                after = curves.pulse(t, b, 1e-3, fz.get("push_release_s", 0.35), "linear", "cubic")
+                zoom *= 1 + push * np.where(t < b, curves.ease("cubic", x) * (t >= a), after)
+        return Camera(zoom=zoom, rot=rot, tx=tx, ty=ty)
+
+    def required_zoom(self, cam: Camera) -> np.ndarray:
+        """Smallest zoom that keeps every output corner inside the source image (no borders)."""
+        w2, h2 = self.src_w / 2, self.src_h / 2
+        th = np.radians(cam.rot)
+        c, s = np.cos(th), np.sin(th)
+        need = np.ones_like(cam.zoom)
+        # Output offset d maps to source offset q = R(-θ)·d / z + T. Inside the source needs
+        # |q_x| <= w/2 and |q_y| <= h/2, i.e. z >= |(R(-θ)d)_x| / (w/2 - |T_x|) (same for y).
+        room_x = np.maximum(w2 - np.abs(cam.tx), w2 * 0.5)
+        room_y = np.maximum(h2 - np.abs(cam.ty), h2 * 0.5)
+        for dx, dy in ((-w2, -h2), (w2, -h2), (-w2, h2), (w2, h2)):
+            ux, uy = c * dx + s * dy, -s * dx + c * dy
+            need = np.maximum(need, np.abs(ux) / room_x)
+            need = np.maximum(need, np.abs(uy) / room_y)
+        return need
+
+    def camera(self, t) -> Camera:
+        """Final camera with border-safe zoom. The protective zoom follows a smoothed upper envelope
+        computed over the whole segment (so it breathes smoothly, never pumps frame to frame)."""
+        t = np.asarray(t, dtype=np.float64)
+        cam = self.raw_camera(t)
+        env_t, env_z = self._margin_envelope()
+        margin = np.interp(t, env_t, env_z)
+        need = self.required_zoom(cam)
+        cam.zoom = np.maximum(cam.zoom * margin, np.where(need > 1 + 1e-9, need * 1.0005, 1.0))
+        return cam
+
+    def _margin_envelope(self):
+        if self._zoom_margin_cache is None:
+            step = 1.0 / (self.fps * 4)
+            tt = np.arange(-0.5, self.duration + 0.5, step)
+            cam = self.raw_camera(tt)
+            ratio = np.maximum(self.required_zoom(cam) / np.maximum(cam.zoom, 1e-6), 1.0)
+            # Upper envelope (running max over ±0.2 s), then smooth: monotone-safe and jitter-free.
+            from scipy.ndimage import gaussian_filter1d, maximum_filter1d
+            win = max(int(0.4 / step), 1)
+            env = maximum_filter1d(ratio, size=win)
+            env = gaussian_filter1d(env, sigma=0.08 / step)
+            self._zoom_margin_cache = (tt, np.maximum(env, 1.0))
+        return self._zoom_margin_cache
+
+    # ------------------------------------------------------------------ light
+    def light(self, t) -> dict[str, np.ndarray]:
+        t = np.asarray(t, dtype=np.float64)
+        exposure = np.zeros_like(t)   # stops
+        bloom = np.zeros_like(t)
+        chroma = np.zeros_like(t)     # pixels of R/B separation at the frame edge
+        desat = np.zeros_like(t)
+        f_cfg, b_cfg, c_cfg = self.fx.get("flash", {}), self.fx.get("bloom", {}), self.fx.get("chromatic", {})
+        for h in self.hits:
+            if "flash" in h.fired:
+                env = curves.pulse(t, h.t - 0.5 / self.fps, f_cfg.get("attack_s", 1 / 30), f_cfg.get("release_s", 0.25),
+                                   "sine", f_cfg.get("release", "exp"))
+                exposure += f_cfg.get("stops", 1.0) * h.fired["flash"] * env
+            if "bloom" in h.fired:
+                env = curves.pulse(t, h.t - 0.5 / self.fps, 1 / 30, b_cfg.get("release_s", 0.35), "sine", "exp")
+                bloom += b_cfg.get("strength", 0.6) * h.fired["bloom"] * env
+            if "chromatic" in h.fired:
+                env = curves.pulse(t, h.t - 0.5 / self.fps, 1 / 30, c_cfg.get("release_s", 0.2), "sine", "exp")
+                chroma += c_cfg.get("amount_px", 5) * h.fired["chromatic"] * env
+        fz = self.fx.get("freeze", {})
+        for a, b in self.freezes:
+            ins = curves.pulse(t, a, 0.06, max(b - a, 0.05) + fz.get("desat_release_s", 0.25), "sine", "sine")
+            desat = np.maximum(desat, fz.get("desaturate", 0.0) * ins)
+            if fz.get("flash_stops"):
+                exposure += fz["flash_stops"] * curves.pulse(t, a, 1 / 30, 0.2, "sine", "exp")
+        return {"exposure": exposure, "bloom": np.clip(bloom, 0, 2), "chroma": chroma, "desat": np.clip(desat, 0, 1)}
+
+    def summary(self) -> list[dict]:
+        return [{"t": round(h.t, 3), "intensity": round(h.intensity, 3), "streak": h.streak, "anchor": h.anchor,
+                 "drop": h.drop, "fired": h.fired} for h in self.hits]
