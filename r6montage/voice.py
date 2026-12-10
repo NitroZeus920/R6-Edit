@@ -27,24 +27,40 @@ def phrases(data, sr=SR):
             for a,b in runs if (b-a)*block >= .10*sr]
 
 
-def natural_voice(data, source_start, tm, n, bounds, sr=SR):
-    out = np.zeros((n,2),np.float32)
+def natural_voice(data, source_start, tm, n, bounds, sr=SR, overhang_s=0.0):
+    """Place phrases at 1x between the shot's cuts.
+
+    overhang_s > 0 allows an L-cut: a phrase that starts in this shot may finish up to overhang_s
+    after the cut. The buffer is then n + overhang samples long; whether the overhang is kept is
+    decided later by the montage mixer, which can see the next shot (render.mix_timeline).
+    """
+    extra = max(0, round(overhang_s*sr))
+    out = np.zeros((n+extra,2),np.float32)
     lo, hi = max(0,round(bounds[0]*sr)), min(n,round(bounds[1]*sr))
     report = []
     cursor = lo
     source_lo, source_hi = float(tm.source_time(bounds[0])), float(tm.source_time(bounds[1]))
     for a,b in phrases(data,sr):
         onset, end = source_start+a/sr, source_start+b/sr
-        # A phrase already in progress at the visible source edge is not cut mid-word.
-        if onset < source_lo or end > source_hi or a == 0 or b == len(data):
+        # A phrase already in progress when the shot starts is never joined mid-word. Without an
+        # L-cut allowance it must also end inside the shot; with one, it only has to start inside.
+        late = onset >= source_hi if extra else end > source_hi
+        if onset < source_lo or late or a == 0 or b == len(data):
             report.append({'source_start':onset,'source_end':end,'status':'omitted_boundary'})
             continue
         desired = tm.output_time_of(onset)
         if desired is None:
             continue
         length = b-a
-        start = max(cursor, min(round(desired*sr), hi-length))
-        if start+length > hi:
+        start = max(cursor, round(desired*sr))
+        if extra and start+length <= hi+extra:
+            pass    # in sync with the picture, possibly as an L-cut (the mixer may still shift it)
+        elif end > source_hi:
+            report.append({'source_start':onset,'source_end':end,'status':'omitted_boundary'})
+            continue
+        else:
+            start = max(cursor, min(start, hi-length))   # pull earlier so it ends by the cut
+        if start+length > hi+extra:
             report.append({'source_start':onset,'source_end':end,'status':'omitted_no_room'})
             continue
         chunk = data[a:b].copy()
@@ -54,5 +70,6 @@ def natural_voice(data, source_start, tm, n, bounds, sr=SR):
         out[start:start+length] += chunk
         cursor = start+length+round(.04*sr)
         report.append({'source_start':onset,'source_end':end,'output_start':start/sr,
-                       'output_end':(start+length)/sr,'status':'placed','speed':1.0})
+                       'output_end':(start+length)/sr,'status':'placed','speed':1.0,
+                       'l_cut_s':round(max(0,start+length-hi)/sr,3)})
     return out, report

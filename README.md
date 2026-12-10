@@ -163,8 +163,9 @@ volume (0–200%). Each Medal stream is identified by its name tag (`RainbowSix`
 `Microphone`), never by position; Medal's combined "All Audio" stream is only used when you
 enable "Combined-only recordings" for clips without separate tracks. Game audio follows the
 speed ramps so gunshots stay on their frames; Discord and microphone always play at their
-original speed and pitch: a phrase that cannot fit between two cuts is left out rather than
-cut in half or sped up. Music ducks under conversations and, optionally, around kills; the mix
+original speed and pitch: a sentence may run up to half a second into the next shot (an L-cut)
+when nothing else is said there; one that still does not fit is left out rather than cut in half
+or sped up. Music ducks under conversations and, optionally, around kills; the mix
 is normalised to −14 LUFS with a true-peak limiter. AAC encoding can push peaks up by 1–2 dB, so
 the encoded file is measured and, if it peaks above −1 dBTP, only the audio is re-encoded slightly
 quieter (the sidecar records this as `post_encode_trim_db`). "Audio preview / solo" (under the

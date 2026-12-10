@@ -41,17 +41,25 @@ montage audio preview all use this same function.
 - **Game** follows the picture's time map (varispeed), so gunshots stay on their frames.
 - **Discord and mic** are never resampled (`voice.py`). Speech is split into phrases at quiet
   gaps (energy-based; there is no speech recognition, so boundaries are pauses, not guaranteed
-  word boundaries). Each phrase is copied sample-for-sample at 1x, placed where its first sample
-  appears in the picture, and pulled earlier if needed to fit (J-cut style).
+  word boundaries). Each phrase is copied sample-for-sample at 1x and placed where its first
+  sample appears in the picture.
+- **L-cuts.** A phrase that starts in a shot may finish up to `voice_l_cut_s` (preset `audio`,
+  default 0.5 s) after the cut, under the next shot, staying in sync with the picture. Each shot's
+  voice buses are rendered that much longer; `render.resolve_l_cuts` then decides with the whole
+  montage in view: the overhang is kept only if no phrase of a later shot starts within it
+  (+0.1 s gap) and the montage has not ended. Otherwise the phrase is moved earlier so it ends
+  exactly at the cut (if that room is free inside its shot), else it is removed completely.
 - A phrase is **omitted** rather than cut or sped up when it is already in progress at the
-  shot's first visible source frame, continues past its last one, or does not fit before the
-  cut. Voice never extends into the transition handles, so it never bleeds into the next clip.
+  shot's first visible frame, does not fit even with the L-cut allowance, or is rejected as
+  above. Game and combined audio are trimmed to the shot's own length; only voice may overhang.
 - **Music** is independent of video speed.
 
-Measured on real 30 s montages (test song, seed 3): Clean Velocity kept 12 phrases (8.4 s),
-Aggressive Velocity 14 (4.6 s); roughly half of all detected phrases are omitted at cuts. That
-is the price of never cutting a word; a short L-cut into the next shot would keep more, and is
-the obvious next improvement.
+Measured on identical 30 s montage plans (test song, seed 3), speech kept without / with L-cuts:
+Clean Velocity 5.9 s → 9.0 s, Aggressive Velocity 4.5 s → 6.9 s, Cinematic 10.2 s → 11.5 s; no
+L-cut had to be dropped for a collision. In a final 720p render the part of each L-cut played
+after the cut correlates with the original voice stream at 0.15–0.67 (noise floor ≈ 0.03).
+Phrases already in progress when a shot starts are still omitted; a J-cut (starting the voice
+slightly before the cut) would be the next step.
 
 ## Mixing (`audio_mix.mix_tracks`)
 
@@ -69,7 +77,8 @@ fades of their own.
 - `tests/test_independent_audio.py`: Medal `name` metadata and reordered streams, combined-only
   opt-in, voice PCM and duration unchanged under 0.5x/2x ramps, long phrases omitted not sped
   up, game transients on the picture time map, mute/volume survive mastering, ducking, volume
-  validation, real FFmpeg stream isolation, no-song preview, preview pruning.
+  validation, real FFmpeg stream isolation, no-song preview, preview pruning, L-cut kept /
+  moved to the cut / dropped, 1x samples through an L-cut.
 - `tools/audio_verification.py` renders ten short test videos from a real recording (game only,
   Discord only, mic only, all, none, slow/fast gameplay with natural Discord, velocity, music,
   effects), checks placed voice PCM against the source (error < 1e-5, identical length) and

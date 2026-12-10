@@ -106,7 +106,8 @@ def montage(body, settings):
                         beats=[b for b,_ in seg.beats],beat_energy=[e for _,e in seg.beats])
             inputs = render._audio_inputs(probe,opts,preset['audio'])
             buses,phrases = processor.render_audio_buses(p,seg.video_path,inputs,
-                preset['audio'].get('slowmo_audio','varispeed'),(seg.head/tl.fps,(seg.frames-seg.tail)/tl.fps))
+                preset['audio'].get('slowmo_audio','varispeed'),(seg.head/tl.fps,(seg.frames-seg.tail)/tl.fps),
+                l_cut_s=preset['audio'].get('voice_l_cut_s',0.5))
             wav = folder/(ident+'_'+str(seg.index)+'.wav')
             sf.write(str(wav),np.concatenate([buses[r] for r in processor.AUDIO_ROLES],axis=1),48000,subtype='FLOAT')
             results[seg.index] = (Path(),wav)

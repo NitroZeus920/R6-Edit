@@ -174,3 +174,84 @@ def test_audio_previews_are_pruned(tmp_path):
     audio_preview._prune(tmp_path, keep=5)
     assert sorted(p.name for p in tmp_path.glob('audio_preview_*')) == [f'audio_preview_{i}.wav' for i in range(3, 8)]
     assert (tmp_path / 'my_montage.mp4').is_file()
+
+
+def _speech(on_s, off_s, seconds=4):
+    """Tone burst between on_s and off_s: a stand-in for one spoken phrase."""
+    t = np.arange(round(seconds*SR))/SR
+    y = (np.sin(2*np.pi*240*t)*.08*((t > on_s) & (t < off_s))).astype(np.float32)
+    return np.repeat(y[:, None], 2, axis=1)
+
+
+def test_l_cut_lets_a_phrase_finish_after_the_cut_at_1x():
+    # Shot shows source 0..2 s at 1x; the phrase runs 1.5..2.3 s, so it crosses the cut by ~0.3 s.
+    raw = _speech(1.5, 2.3)
+    t = np.linspace(0, 2, 500); tm = TimeMap(t, t, np.ones_like(t), 1, 1, 4)
+    n = 2*SR
+    out, report = voice.natural_voice(raw, 0, tm, n, (0, 2))
+    assert not any(p['status'] == 'placed' for p in report)            # no allowance: omitted
+    out, report = voice.natural_voice(raw, 0, tm, n, (0, 2), overhang_s=.5)
+    assert len(out) == n + SR//2
+    p = next(p for p in report if p['status'] == 'placed')
+    assert 0 < p['l_cut_s'] <= .5
+    a, b, dst = round(p['source_start']*SR), round(p['source_end']*SR), round(p['output_start']*SR)
+    np.testing.assert_array_equal(out[dst+1000:dst+b-a-1000], raw[a+1000:b-1000])   # untouched, 1x
+
+
+def _shot(index, start_s, phrases, seconds=2.):
+    from r6montage.timeline import Segment
+    seg = Segment(index, {}, 'x.mp4', 10., 0, round(seconds*30), 0)
+    data = np.zeros((round((seconds+.5)*SR), 8), np.float32)
+    voices = {'discord': []}
+    for a, b in phrases:
+        data[round(a*SR):round(b*SR), 2:4] = .1
+        voices['discord'].append({'status': 'placed', 'output_start': a, 'output_end': b,
+                                  'l_cut_s': round(max(0, b-seconds), 3)})
+    return seg, data, voices
+
+
+def test_l_cut_is_kept_only_when_the_next_shot_is_quiet(monkeypatch):
+    from r6montage.timeline import Segment, Timeline
+    monkeypatch.setattr(Segment, 'start_frame', property(lambda s: s.index*60), raising=False)
+    opts = render.RenderOptions('', audio={'discord': True})
+    tl = Timeline(30, 640, 360, 180, {'path': ''}, [], [], [], [])
+    # Shot 0's phrase crosses its cut (2.0 s) to 2.3 s. Shot 1 is quiet until 0.6 s (= 2.6 s).
+    quiet = [_shot(0, 0, [(1.6, 2.3)]), _shot(1, 2, [(.6, 1.0)]), _shot(2, 4, [])]
+    render.resolve_l_cuts(tl, opts, quiet)
+    assert quiet[0][2]['discord'][0]['status'] == 'placed' and quiet[0][1][round(2.2*SR), 2] == .1
+    # Shot 1 speaks at 0.3 s (= 2.3 s): the L-cut would overlap it, so it is moved to end at the cut.
+    busy = [_shot(0, 0, [(1.6, 2.3)]), _shot(1, 2, [(.3, 1.0)]), _shot(2, 4, [])]
+    render.resolve_l_cuts(tl, opts, busy)
+    p = busy[0][2]['discord'][0]
+    assert p['status'] == 'placed' and p['l_cut_s'] == 0 and abs(p['output_end'] - 2.0) < 1e-3
+    assert not np.any(busy[0][1][round(2.0*SR)+1:])                       # nothing left past the cut
+    assert busy[1][2]['discord'][0]['status'] == 'placed'                 # the next shot keeps its line
+    # The last shot has nothing after it: the phrase may not run past the end of the montage.
+    last = [_shot(0, 0, [(1.6, 2.3)])]
+    render.resolve_l_cuts(Timeline(30, 640, 360, 60, {'path': ''}, [], [], [], []), opts, last)
+    assert last[0][2]['discord'][0]['output_end'] <= 2.0 + 1e-3
+    # A phrase that is too long to move inside its shot is dropped completely.
+    long = [_shot(0, 0, [(0.0, 2.3)], seconds=2.), _shot(1, 2, [(.2, 1.0)])]
+    long[0][2]['discord'][0]['output_start'] = .0; long[0][1][:, 2] = 0; long[0][1][:round(2.3*SR), 2] = .1
+    render.resolve_l_cuts(tl, opts, long)
+    assert long[0][2]['discord'][0]['status'] == 'omitted_l_cut' and not np.any(long[0][1][:, 2])
+
+
+def test_rejected_l_cut_moves_to_end_at_the_cut_when_there_is_room(monkeypatch):
+    from r6montage.timeline import Segment, Timeline
+    monkeypatch.setattr(Segment, 'start_frame', property(lambda s: s.index*60), raising=False)
+    opts = render.RenderOptions('', audio={'discord': True})
+    tl = Timeline(30, 640, 360, 180, {'path': ''}, [], [], [], [])
+    shots = [_shot(0, 0, [(1.6, 2.3)]), _shot(1, 2, [(.3, 1.0)]), _shot(2, 4, [])]
+    shots[0][1][round(1.6*SR):round(2.3*SR), 2] = np.linspace(-.1, .1, round(2.3*SR)-round(1.6*SR))
+    original = shots[0][1][round(1.6*SR):round(2.3*SR), 2].copy()
+    # Without a free gap before it the phrase cannot move (another line ends at 1.55 s): dropped.
+    blocked = [_shot(0, 0, [(.9, 1.55), (1.6, 2.3)]), _shot(1, 2, [(.3, 1.0)]), _shot(2, 4, [])]
+    render.resolve_l_cuts(tl, opts, blocked)
+    assert blocked[0][2]['discord'][1]['status'] == 'omitted_l_cut'
+    # With room, it ends exactly at the cut (2.0 s), shifted 0.3 s earlier, samples unchanged.
+    render.resolve_l_cuts(tl, opts, shots)
+    p = shots[0][2]['discord'][0]
+    assert p['status'] == 'placed' and abs(p['output_end'] - 2.0) < 1e-3 and p['shifted_s'] == .3
+    np.testing.assert_array_equal(shots[0][1][round(p['output_start']*SR):round(p['output_end']*SR), 2], original)
+    assert not np.any(shots[0][1][round(2.0*SR)+1:, 2])

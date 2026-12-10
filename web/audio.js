@@ -40,7 +40,7 @@
       $('audioPlayer').src='/media/'+encodeURIComponent(result.file);$('audioPlayer').classList.remove('hidden');
       const routing=result.audio.routing||[];
       const phrases=routing.flatMap(r=>Object.values(r.routing.voices||{}).flat());
-      $('audioPreviewStatus').textContent=`Ready · ${result.audio.lufs} LUFS · ${result.audio.true_peak_db} dBTP · ${phrases.filter(p=>p.status==='placed').length} natural-speed phrases · ${phrases.filter(p=>p.status.startsWith('omitted')).length} omitted for clean boundaries. `+(result.availability?.warnings||[]).join(' ');
+      $('audioPreviewStatus').textContent=`Ready · ${result.audio.lufs} LUFS · ${result.audio.true_peak_db} dBTP · ${phrases.filter(p=>p.status==='placed').length} natural-speed phrases (${phrases.filter(p=>p.status==='placed'&&p.l_cut_s>0).length} as L-cuts) · ${phrases.filter(p=>p.status.startsWith('omitted')).length} omitted for clean boundaries. `+(result.availability?.warnings||[]).join(' ');
     }catch(e){$('audioPreviewStatus').textContent='Preview failed: '+e.message;}finally{button.disabled=false;}
   }
   $('audioPreviewBtn').onclick=()=>preview(false);$('audioMontageBtn').onclick=()=>preview(true);

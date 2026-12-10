@@ -441,15 +441,18 @@ def _retime_game(plan: SegmentPlan, video_path: str, audio_inputs: list[dict], s
 AUDIO_ROLES = ('game', 'discord', 'mic', 'combined')
 
 
-def render_audio_buses(plan, video_path, audio_inputs, slowmo_audio, bounds=None):
+def render_audio_buses(plan, video_path, audio_inputs, slowmo_audio, bounds=None, l_cut_s=0.0):
+    """Separate stereo buses for one shot. With l_cut_s > 0 every bus is n + l_cut_s long: only
+    voice may use the extra room (an L-cut past the cut); game and combined stay silent there."""
     from ..voice import natural_voice
     n = round(plan.frames / plan.fps * AUDIO_SR)
-    buses = {role: np.zeros((n,2),np.float32) for role in AUDIO_ROLES}
+    extra = max(0, round(l_cut_s * AUDIO_SR))
+    buses = {role: np.zeros((n+extra,2),np.float32) for role in AUDIO_ROLES}
     game = [i for i in audio_inputs if i.get('role','game') == 'game']
-    buses['game'] = _retime_game(plan,video_path,game,slowmo_audio)
+    buses['game'][:n] = _retime_game(plan,video_path,game,slowmo_audio)
     bounds = bounds or (0, n/AUDIO_SR)
     start = max(0.,float(plan.tm.source_time(bounds[0]))-.3)
-    end = float(plan.tm.source_time(bounds[1]))+.3
+    end = float(plan.tm.source_time(bounds[1]))+l_cut_s+.3
     reports = {}
     for inp in audio_inputs:
         role = inp.get('role','game')
@@ -470,7 +473,7 @@ def render_audio_buses(plan, video_path, audio_inputs, slowmo_audio, bounds=None
                 buses[role][a:a+count] = chunk
             reports[role] = [{'status':'combined_1x','speed':1.,'warning':'Inseparable audio; velocity gunshot sync unavailable.'}]
         else:
-            buses[role], reports[role] = natural_voice(raw,start,plan.tm,n,bounds)
+            buses[role], reports[role] = natural_voice(raw,start,plan.tm,n,bounds,overhang_s=l_cut_s)
         buses[role] *= 10**(inp.get('gain_db',0)/20)
     return buses, reports
 
@@ -533,9 +536,12 @@ def render_segment(seg, plan: SegmentPlan, *, preset: dict, src_w: int, src_h: i
     finally:
         src.close()
     if audio_out is not None:
+        # Separate buses feed the montage mixer, which decides about L-cuts; a standalone render
+        # (Effect Lab) has no next shot, so it gets no overhang and exactly the picture's length.
         buses, reports = render_audio_buses(plan, seg.video_path, audio_inputs,
                     preset['audio'].get('slowmo_audio','varispeed'),
-                    bounds=(seg.head/plan.fps,(seg.frames-seg.tail)/plan.fps))
+                    bounds=(seg.head/plan.fps,(seg.frames-seg.tail)/plan.fps),
+                    l_cut_s=preset['audio'].get('voice_l_cut_s', 0.5) if separate_audio else 0.0)
         audio = np.concatenate([buses[r] for r in AUDIO_ROLES],axis=1) if separate_audio else sum(buses.values())
         sf.write(str(audio_out), audio, AUDIO_SR, subtype="FLOAT")
         if separate_audio:

@@ -20,7 +20,7 @@ from . import audio_mix, effects, history, library, media, medal, music, overlay
 from .config import cache_dir, deep_merge, load_preset, load_settings, resolve_dir
 from .timeline import Timeline, build_timeline
 
-PIPELINE_VERSION = 8
+PIPELINE_VERSION = 9
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440)}
 EFFECT_KEYS = ["speed_ramp", "shake", "zoom", "flash", "motion_blur", "freeze", "rotation", "chromatic", "bloom",
                "beat_pulse", "transitions", "color_grade", "beat_sync", "overlays", "letterbox", "grain"]
@@ -316,7 +316,8 @@ def render_segment(seg, *, opts: RenderOptions, preset: dict, tl: Timeline, enco
     p = processor.plan_segment(seg,preset['effects'],{**preset['speed'],'ease_s':0},fps=tl.fps,
                                src_w=probe['width'],src_h=probe['height'],src_fps=probe.get('fps',30))
     buses, report = processor.render_audio_buses(p,seg.video_path,audio_inputs,
-                preset['audio'].get('slowmo_audio','varispeed'),(seg.head/tl.fps,(seg.frames-seg.tail)/tl.fps))
+                preset['audio'].get('slowmo_audio','varispeed'),(seg.head/tl.fps,(seg.frames-seg.tail)/tl.fps),
+                l_cut_s=preset['audio'].get('voice_l_cut_s',0.5))
     import soundfile as sf
     sf.write(str(tmp_a),np.concatenate([buses[r] for r in processor.AUDIO_ROLES],axis=1),audio_mix.SR,subtype='FLOAT')
     tmp_v.replace(vid)
@@ -364,6 +365,54 @@ def _music_samples(tl: Timeline) -> np.ndarray:
     return m[:n]
 
 
+VOICE_GAP_S = 0.1   # minimum silence between an L-cut and the next shot's first word
+
+
+def resolve_l_cuts(tl, opts, shots):
+    """Keep a phrase that runs past its cut only if nothing else is said there.
+
+    shots: [(segment, 8-channel bus array, voices report)] in timeline order. A phrase that ends
+    after its shot is dropped (its samples zeroed, status 'omitted_l_cut') when it would overlap
+    any phrase of a later shot (+VOICE_GAP_S), or would run past the end of the montage, unless it
+    can instead end exactly at the cut (moved up to its overhang earlier, free of other phrases).
+    """
+    from .fx.processor import AUDIO_ROLES
+    sr = audio_mix.SR
+    live = [r for r in ('discord','mic') if opts.audio.get(r) and opts.audio_volumes.get(r,1) > 0]
+    def spans(seg, voices):
+        t0 = seg.start_frame/tl.fps
+        return [(t0+p['output_start'], t0+p['output_end']) for r in live for p in voices.get(r,[])
+                if p.get('status')=='placed']
+    for k,(seg,data,voices) in enumerate(shots):
+        nxt = [s for later in shots[k+1:] for s in spans(later[0],later[2])]   # a very short next shot
+        t0, end = seg.start_frame/tl.fps, tl.duration
+        lo, hi = seg.head/tl.fps, (seg.frames-seg.tail)/tl.fps
+        def clash(a, b):
+            return t0+b > end or any(x < t0+b+VOICE_GAP_S and y > t0+a for x,y in nxt)
+        for role in ('discord','mic'):
+            i = AUDIO_ROLES.index(role)*2
+            for p in voices.get(role,[]):
+                if p.get('status')!='placed' or not p.get('l_cut_s'):
+                    continue
+                a, b = p['output_start'], p['output_end']
+                if not clash(a, b):
+                    continue
+                chunk = data[round(a*sr):round(b*sr), i:i+2].copy()
+                data[round(a*sr):round(b*sr), i:i+2] = 0
+                # Second choice: end the phrase exactly at the cut, i.e. start it up to
+                # l_cut_s early, if that stays inside the shot and clear of its other phrases.
+                na = hi-(b-a)
+                free = na >= lo and not any(q is not p and q.get('status')=='placed' and
+                        q['output_end']+VOICE_GAP_S > na and q['output_start'] < hi for q in voices.get(role,[]))
+                if free and not clash(na, hi):
+                    s0 = round(na*sr)
+                    data[s0:s0+len(chunk), i:i+2] = chunk
+                    p.update(output_start=s0/sr, output_end=(s0+len(chunk))/sr, l_cut_s=0.0,
+                             shifted_s=round(a-na, 3))
+                else:
+                    p['status'] = 'omitted_l_cut'
+
+
 def mix_timeline(tl, opts, preset, results):
     """Final mix and audio-only preview share this exact assembly path."""
     import soundfile as sf
@@ -371,18 +420,26 @@ def mix_timeline(tl, opts, preset, results):
     n, sr = round(tl.duration*audio_mix.SR),audio_mix.SR
     parts = {r:[] for r in AUDIO_ROLES}
     routing = []
+    loaded = []
     for seg in tl.segments:
         wav = results[seg.index][1]
         data,rate = sf.read(str(wav),dtype='float32',always_2d=True)
         if rate != sr or data.shape[1] != 8:
             raise ValueError('Stale audio cache: expected four independent stereo buses.')
+        meta = wav.with_suffix('.routing.json')
+        info = json.loads(meta.read_text(encoding='utf-8')) if meta.is_file() else {}
+        loaded.append((seg,data,info))
+    resolve_l_cuts(tl,opts,[(seg,data,info.get('voices') or {}) for seg,data,info in loaded])
+    for seg,data,info in loaded:
+        length = round(seg.frames/tl.fps*sr)   # the picture's length; only voice may run past it
         for i,role in enumerate(AUDIO_ROLES):
-            parts[role].append({'data':data[:,i*2:i*2+2],'start':round(seg.start_frame/tl.fps*sr),
+            bus = data[:,i*2:i*2+2]
+            parts[role].append({'data':bus if role in ('discord','mic') else bus[:length],
+                'start':round(seg.start_frame/tl.fps*sr),
                 'fade_in':max(round(.012*sr),round(seg.head/tl.fps*sr)) if role=='game' else 0,
                 'fade_out':max(round(.018*sr),round(seg.tail/tl.fps*sr)) if role=='game' else 0})
-        meta = wav.with_suffix('.routing.json')
         routing.append({'shot':seg.index,'tracks':media.audio_status(media.probe_clip(seg.video_path)),
-                        'routing':json.loads(meta.read_text(encoding='utf-8')) if meta.is_file() else {}})
+                        'routing':info})
     buses = {r:audio_mix.place_segments(p,n) for r,p in parts.items()}
     kills = [seg.start_frame/tl.fps+ev['t'] for seg in tl.segments for ev in seg.events]
     # A source-clip preview may be requested before a song is chosen: treat that as music off.
