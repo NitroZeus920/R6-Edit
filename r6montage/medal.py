@@ -111,7 +111,7 @@ def load_clip_document(settings: dict | None = None, force: bool = False) -> dic
     if not force and cache_file.is_file():
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         if cached.get("source_signature") == signature:
-            return cached
+            return _sync_kill_times(cached, settings)
     snap = snapshot_database(source, settings)
     try:
         document, errors = export_r6_clips.build_document(snap)
@@ -122,4 +122,15 @@ def load_clip_document(settings: dict | None = None, force: bool = False) -> dic
     document["warnings"] = errors
     document["synced_at"] = time.time()
     cache_file.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    return _sync_kill_times(document, settings)
+
+
+def _sync_kill_times(document: dict, settings: dict) -> dict:
+    """Move Medal's kill bookmarks onto the on-screen kill (killsync.py); Medal's time stays as time_s_medal."""
+    if settings.get("kill_sync", True):
+        from . import killsync
+        try:
+            document["kill_sync"] = killsync.apply(document, settings)
+        except (OSError, RuntimeError) as exc:   # never block the library on this
+            document.setdefault("warnings", []).append(f"Kill timing check skipped: {exc}")
     return document

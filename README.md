@@ -42,6 +42,13 @@ Python 3.11+, FFmpeg and Node 22+ yourself first and the script will just use th
 
 Medal is re-read on every start and with **Sync Medal**, so new clips are picked up automatically.
 
+### Kill timing
+
+Medal's kill bookmarks are sometimes off by 1-2 seconds for a whole recording. The generator finds
+the orange kill marker Siege draws on the crosshair and moves each kill onto it, so shots no longer
+cut before the kill or show the aftermath (one-time check of about a minute, then cached). Every
+shot also stays on screen at least 0.75 s after its kill. Details: `docs/kill_sync.md`.
+
 ### Editing modes
 
 Under the preset you choose how rounds are edited (any preset works with either):

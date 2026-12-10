@@ -225,13 +225,17 @@ class _Layout:
         final = shot.seq.get("part", 0) == shot.seq.get("parts", 1) - 1
         return final, (self.speed_cfg(shot.streak, t) if final else dict(NATURAL))
 
+    def after_kill(self) -> float:
+        """Shortest time a shot stays on screen after its kill, so the kill reads before the cut."""
+        return float(self.p["pacing"].get("min_after_kill_s", 0.75))
+
     def _seq_post(self, final: bool, cfg: dict) -> tuple[float, float]:
         """(desired, minimum) output seconds after the part's last kill."""
         if final:
             post = self.p["pacing"]["context_post_s"]
             want = cfg["so"] / cfg["ss"] + cfg["f"] + max(post - cfg["so"], 0) / cfg["post"]
-            return want, cfg["so"] / cfg["ss"] + cfg["f"] + 0.2
-        return self.seq["kill_post_s"] + 0.25, 0.35
+            return want, max(cfg["so"] / cfg["ss"] + cfg["f"] + 0.2, self.after_kill())
+        return self.seq["kill_post_s"] + 0.25, max(0.35, self.after_kill() * 0.8)
 
     def _seq_desired(self, shot: Shot, t: float | None = None) -> tuple[float, float, dict]:
         from .sequence import estimate_part_seconds
@@ -392,7 +396,10 @@ class _Layout:
         if self.p.get('composition'):
             min_pre = max(min_pre, cluster_pre + cfg['R'] + cfg['sp'] / cfg['ss'] + .08)
         max_pre = out_pre * 1.6 + 0.4
-        min_post = cfg["so"] / cfg["ss"] + cfg["f"] + 0.2
+        short_post = cfg["so"] / cfg["ss"] + cfg["f"] + 0.2
+        min_post = max(short_post, self.after_kill())
+        if c + min_pre + min_post > self.D + 1e-6 and c + min_pre + short_post <= self.D + 1e-6:
+            min_post = short_post                       # the song is ending: a shorter hold is fine
         if c + min_pre + min_post > self.D + 1e-6:
             # Little music left: a compact version of the shot (no freeze, half-length slow-mo).
             cfg = dict(cfg, f=0.0, sp=cfg["sp"] / 2, so=cfg["so"] / 2)
@@ -401,7 +408,10 @@ class _Layout:
             if self.p.get('composition'):
                 cluster_pre = max(shot.anchor_time - shot.kill_times[0] - cfg['sp'] - cfg['R'] * cfg['ru'], 0) / cfg['pre']
                 min_pre = max(min_pre, cluster_pre + cfg['R'] + cfg['sp'] / cfg['ss'] + .08)
-            min_post = cfg["so"] / cfg["ss"] + 0.2
+            short_post = cfg["so"] / cfg["ss"] + 0.2
+            min_post = max(short_post, self.after_kill() * 0.7)
+            if c + min_pre + min_post > self.D + 1e-6:
+                min_post = short_post
             if c + min_pre + min_post > self.D + 1e-6:
                 return None
 
@@ -413,6 +423,12 @@ class _Layout:
             impact = force_impact
         else:
             cands = [b for b in self.beats if self.beat_sync and c + min_pre <= b <= min(c + max_pre, self.D - min_post)]
+            if not cands and self.beat_sync and min_post > short_post:
+                # Right at the end of the song: keep the kill on a beat, the hold may be shorter.
+                min_post = short_post
+                cands = [b for b in self.beats if c + min_pre <= b <= min(c + max_pre, self.D - min_post)]
+            if not cands and self.beat_sync and self.D - c < 1.5 * (min_pre + self.after_kill()):
+                return None            # no beat left for a kill: the previous shot runs to the end instead
             if self.p.get('composition') and shot.streak >= 3 and cands:
                 from .composition import beat_accent
                 nearby = [b for b in cands if abs(b - target) <= 60 / self.a['bpm']]
