@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import config, media, render, selection, tools
 from .config import cache_dir, deep_merge, load_preset
-from .fx import curves, processor
+from .fx import curves, processor, timing
 from .timeline import Segment, _src_to_out, solve_pieces
 
 PREVIEW_SIZE = {"preview": (1280, 720), "final": (1920, 1080)}
@@ -43,7 +43,7 @@ def _c(path, label, hint=""):
 
 
 ATTACK_EASES = ["cubic_out", "quad_out", "expo_out", "back_out", "sine", "linear"]
-RELEASES = ["exp", "sine", "cubic", "quint", "linear"]
+RELEASES = ["exp", "expo_out", "cubic_out", "quad_out", "sine", "cubic", "quint", "linear"]
 
 
 def _activation(fx: str, streak: bool = True) -> list[dict]:
@@ -67,10 +67,13 @@ CONTROLS = [
          _r(["speed", "slow_pre_s"], "Slow-mo before the kill (s of footage)", 0, 1.0, 0.05),
          _r(["speed", "slow_post_s"], "Slow-mo after the kill (s of footage)", 0, 1.5, 0.05),
          _r(["speed", "post_speed"], "Speed afterwards", 0.5, 2.0, 0.05),
-         _r(["speed", "ease_s"], "Transition smoothness (s)", 0.05, 0.5, 0.01),
-         _s(["speed", "ease"], "Easing", sorted(curves.SYMMETRIC)),
-         _s(["speed", "slowmo_mode"], "Slow-motion frames", ["nearest", "blend"],
-            "nearest = real frames only, blend = soft two-frame mix"),
+         _r(["speed", "decel_s"], "Slowing down takes (s)", 0.05, 0.5, 0.01),
+         _s(["speed", "decel_ease"], "Slowing-down curve", sorted(curves.SYMMETRIC)),
+         _r(["speed", "accel_s"], "Speeding up takes (s)", 0.05, 0.5, 0.01),
+         _s(["speed", "accel_ease"], "Speeding-up curve", sorted(curves.SYMMETRIC)),
+         _s(["speed", "slowmo_mode"], "Slow-motion frames", ["flow", "nearest", "blend"],
+            "flow = sharp in-between pictures along the measured motion, nearest = real frames only, "
+            "blend = soft two-frame mix (ghosting)"),
      ]},
     {"id": "motion_blur", "label": "Motion blur", "toggle": ["effects", "motion_blur", "enabled"],
      "about": "Virtual camera shutter: blurs fast motion and camera moves; the HUD stays sharp.",
@@ -87,8 +90,10 @@ CONTROLS = [
          _r(["effects", "zoom", "attack_s"], "Attack (s)", 0.02, 0.5, 0.01),
          _r(["effects", "zoom", "release_s"], "Release (s)", 0.1, 2.0, 0.05),
          _s(["effects", "zoom", "attack_ease"], "Attack easing", ATTACK_EASES),
-         _s(["effects", "zoom", "release"], "Release curve", RELEASES + ["spring"], "spring = bounces once"),
+         _s(["effects", "zoom", "release"], "Release curve", RELEASES + ["spring"], "spring = swings past once and settles"),
          _r(["effects", "zoom", "spring_hz"], "Spring frequency (Hz)", 1, 6, 0.1),
+         _r(["effects", "zoom", "overshoot"], "Spring overshoot", 0, 0.5, 0.01),
+         _c(["effects", "zoom", "peak_on_impact"], "Reach the peak exactly on the kill frame"),
          *_activation("zoom"),
      ]},
     {"id": "shake", "label": "Impact shake", "toggle": ["effects", "shake", "enabled"],
@@ -97,9 +102,13 @@ CONTROLS = [
          _r(["effects", "shake", "amplitude_px"], "Wobble size (px at 1080p)", 0, 40, 1),
          _r(["effects", "shake", "kick_px"], "Kick size (px)", 0, 30, 1),
          _r(["effects", "shake", "kick_release_s"], "Kick release (s)", 0.05, 0.6, 0.01),
+         _r(["effects", "shake", "kick_rebound"], "Kick rebound", 0, 0.6, 0.05, "how far it swings back the other way"),
+         _s(["effects", "shake", "direction"], "Kick direction", ["auto", "vertical", "horizontal", "diagonal"]),
          _r(["effects", "shake", "freq_hz"], "Wobble frequency (Hz)", 1, 7.5, 0.1),
          _r(["effects", "shake", "duration_s"], "Duration (s)", 0.1, 1.5, 0.05),
          _r(["effects", "shake", "rotation_deg"], "Rotational wobble (°)", 0, 2, 0.05),
+         _r(["effects", "shake", "attack_s"], "Attack (s)", 0.02, 0.4, 0.01, "never shorter than 3 frames"),
+         _s(["effects", "shake", "attack_ease"], "Attack easing", ATTACK_EASES),
          _s(["effects", "shake", "decay"], "Decay curve", RELEASES),
          *_activation("shake"),
      ]},
@@ -110,6 +119,7 @@ CONTROLS = [
          _r(["effects", "rotation", "attack_s"], "Attack (s)", 0.02, 0.5, 0.01),
          _r(["effects", "rotation", "release_s"], "Release (s)", 0.1, 2.0, 0.05),
          _s(["effects", "rotation", "attack_ease"], "Attack easing", ATTACK_EASES),
+         _s(["effects", "rotation", "release"], "Release curve", RELEASES + ["spring"]),
          *_activation("rotation"),
      ]},
     {"id": "flash", "label": "Exposure flash", "toggle": ["effects", "flash", "enabled"],
@@ -118,27 +128,36 @@ CONTROLS = [
          _r(["effects", "flash", "stops"], "Strength (stops)", 0, 3, 0.05),
          _r(["effects", "flash", "attack_s"], "Attack (s)", 0.0, 0.2, 0.005),
          _r(["effects", "flash", "release_s"], "Release (s)", 0.05, 1.0, 0.01),
+         _s(["effects", "flash", "attack_ease"], "Attack easing", ATTACK_EASES),
          _s(["effects", "flash", "release"], "Release curve", RELEASES),
+         _c(["effects", "flash", "peak_on_impact"], "Brightest exactly on the kill frame"),
          *_activation("flash"),
      ]},
     {"id": "bloom", "label": "Highlight bloom", "toggle": ["effects", "bloom", "enabled"],
      "about": "Bright areas glow briefly after the hit.",
      "params": [
          _r(["effects", "bloom", "strength"], "Strength", 0, 1.5, 0.05),
+         _r(["effects", "bloom", "attack_s"], "Attack (s)", 0.02, 0.4, 0.01),
          _r(["effects", "bloom", "release_s"], "Release (s)", 0.05, 1.5, 0.05),
+         _s(["effects", "bloom", "attack_ease"], "Attack easing", ATTACK_EASES),
+         _s(["effects", "bloom", "release"], "Release curve", RELEASES),
          *_activation("bloom"),
      ]},
     {"id": "chromatic", "label": "Colour split", "toggle": ["effects", "chromatic", "enabled"],
      "about": "Chromatic aberration: red/blue edges split outwards on the hit.",
      "params": [
          _r(["effects", "chromatic", "amount_px"], "Amount (px at the edge)", 0, 20, 0.5),
+         _r(["effects", "chromatic", "attack_s"], "Attack (s)", 0.02, 0.4, 0.01),
          _r(["effects", "chromatic", "release_s"], "Release (s)", 0.05, 1.0, 0.01),
+         _s(["effects", "chromatic", "attack_ease"], "Attack easing", ATTACK_EASES),
+         _s(["effects", "chromatic", "release"], "Release curve", RELEASES),
          *_activation("chromatic"),
      ]},
     {"id": "freeze", "label": "Freeze frame", "toggle": ["effects", "freeze", "enabled"],
      "about": "Holds the kill frame with a slow push-in and desaturation (multikills only).",
      "params": [
          _r(["effects", "freeze", "duration_s"], "Hold (s)", 0.1, 1.0, 0.05),
+         _c(["effects", "freeze", "sync_to_beat"], "End the hold on the beat grid (sixteenths of the song)"),
          _r(["effects", "freeze", "min_streak"], "Minimum streak", 1, 5, 1),
          _r(["effects", "freeze", "push_zoom"], "Push-in", 0, 0.1, 0.005),
          _r(["effects", "freeze", "desaturate"], "Desaturation", 0, 1, 0.05),
@@ -149,7 +168,18 @@ CONTROLS = [
      "params": [
          _r(["effects", "beat_pulse", "amount"], "Amount", 0, 0.06, 0.002),
          _r(["effects", "beat_pulse", "min_energy"], "Only on beats louder than", 0, 1, 0.05),
+         _r(["effects", "beat_pulse", "min_gap_s"], "At most one pulse every (s)", 0, 3, 0.1),
+         _r(["effects", "beat_pulse", "attack_s"], "Attack (s)", 0.02, 0.3, 0.01),
          _r(["effects", "beat_pulse", "release_s"], "Release (s)", 0.05, 0.6, 0.01),
+         _s(["effects", "beat_pulse", "attack_ease"], "Attack easing", ATTACK_EASES),
+         _s(["effects", "beat_pulse", "release"], "Release curve", RELEASES),
+     ]},
+    {"id": "timing", "label": "Shared impact timing", "toggle": None,
+     "about": "Moves or stretches every impact effect together, so they stay one coordinated hit.",
+     "params": [
+         _r(["effects", "timing", "offset_s"], "Shift after the kill (s)", -0.1, 0.2, 0.005),
+         _r(["effects", "timing", "attack_scale"], "Attack length ×", 0.5, 2.0, 0.05),
+         _r(["effects", "timing", "release_scale"], "Release length ×", 0.5, 2.0, 0.05),
      ]},
     {"id": "director", "label": "Director", "toggle": None,
      "about": "How strongly each kill is rated, which decides which effects fire and how big they are.",
@@ -164,8 +194,50 @@ CONTROLS = [
 ]
 
 
+def _q(fx, label, series, strength, duration=None, curve=None, options=RELEASES, full=None):
+    """One effect in the quick editor: what the intensity (%), duration (ms) and curve boxes change.
+    strength: [path, value at 0 %, value at 100 %]; more than one path keeps their proportions."""
+    return {"id": fx, "label": label, "series": series, "toggle": ["effects", fx, "enabled"], "strength": strength,
+            "duration": duration, "curve": curve, "options": options, "full": full}
+
+
+def _e(fx, key, hi, lo=0):
+    return [["effects", fx, key], lo, hi]
+
+
+QUICK = [
+    _q("shake", "Screen shake", "shake", [_e("shake", "amplitude_px", 40), _e("shake", "kick_px", 30)],
+       {"paths": [["effects", "shake", "duration_s"]], "min": 100, "max": 1500}, [["effects", "shake", "decay"]],
+       full=40),
+    _q("zoom", "Zoom punch", "zoom", [_e("zoom", "amount", 0.3)],
+       {"paths": [["effects", "zoom", "release_s"]], "min": 100, "max": 2000}, [["effects", "zoom", "release"]],
+       RELEASES + ["spring"], full=0.3),
+    _q("flash", "Exposure flash", "exposure", [_e("flash", "stops", 3)],
+       {"paths": [["effects", "flash", "release_s"]], "min": 50, "max": 1000}, [["effects", "flash", "release"]],
+       full=3),
+    _q("rotation", "Camera roll", "rotation", [_e("rotation", "degrees", 6)],
+       {"paths": [["effects", "rotation", "release_s"]], "min": 100, "max": 2000},
+       [["effects", "rotation", "release"]], RELEASES + ["spring"], full=6),
+    _q("bloom", "Highlight bloom", "bloom", [_e("bloom", "strength", 1.5)],
+       {"paths": [["effects", "bloom", "release_s"]], "min": 50, "max": 1500}, [["effects", "bloom", "release"]],
+       full=1.5),
+    _q("chromatic", "Colour split", "chroma", [_e("chromatic", "amount_px", 20)],
+       {"paths": [["effects", "chromatic", "release_s"]], "min": 50, "max": 1000},
+       [["effects", "chromatic", "release"]], full=20),
+    _q("speed_ramp", "Speed ramp (slow motion)", "slow", [[["speed", "slow_speed"], 1.0, 0.2]],
+       {"paths": [["speed", "decel_s"], ["speed", "accel_s"]], "min": 50, "max": 500},
+       [["speed", "decel_ease"], ["speed", "accel_ease"]], sorted(curves.SYMMETRIC), full=0.8),
+    _q("freeze", "Freeze frame", "desat", [_e("freeze", "desaturate", 1)],
+       {"paths": [["effects", "freeze", "duration_s"]], "min": 100, "max": 1000}, full=1),
+    _q("beat_pulse", "Beat pulse", "zoom", [_e("beat_pulse", "amount", 0.06)],
+       {"paths": [["effects", "beat_pulse", "release_s"]], "min": 50, "max": 600},
+       [["effects", "beat_pulse", "release"]], full=0.06),
+    _q("motion_blur", "Motion blur", None, [_e("motion_blur", "shutter_deg", 360)]),
+]
+
+
 def schema() -> dict:
-    return {"controls": CONTROLS}
+    return {"controls": CONTROLS, "quick": QUICK}
 
 
 # ----------------------------------------------------------------------------- shots
@@ -218,22 +290,21 @@ def before_preset(preset: dict) -> dict:
     return p
 
 
-def speed_cfg(preset: dict, streak: int) -> dict:
+def speed_cfg(preset: dict, streak: int, bpm: float | None = None) -> dict:
     """Same rules as the montage timeline (timeline._Layout.speed_cfg)."""
     s, fx = preset["speed"], preset["effects"]
     enabled = s.get("enabled", True) and fx["speed_ramp"].get("enabled", True)
-    freeze = fx["freeze"]
-    f = freeze["duration_s"] if freeze.get("enabled") and streak >= freeze.get("min_streak", 3) else 0.0
+    f = timing.freeze_hold(fx["freeze"], streak, bpm)
     if not enabled:
         return {"pre": 1.0, "ru": 1.0, "R": 0.0, "ss": 1.0, "sp": 0.0, "so": 0.0, "post": 1.0, "f": f}
     return {"pre": s["pre_speed"], "ru": s["ramp_up_speed"], "R": s["ramp_up_s"], "ss": s["slow_speed"],
             "sp": s["slow_pre_s"], "so": s["slow_post_s"], "post": s["post_speed"], "f": f}
 
 
-def layout(shot, preset: dict, fps: int) -> tuple[int, int]:
+def layout(shot, preset: dict, fps: int, bpm: float | None = None) -> tuple[int, int]:
     """(impact frame, total frames) for the shot with this preset's pacing (as in the timeline)."""
     pc = preset["pacing"]
-    cfg = speed_cfg(preset, shot.streak)
+    cfg = speed_cfg(preset, shot.streak, bpm)
     a, first = shot.anchor_time, shot.kill_times[0]
     src_pre = (a - first) + pc["context_pre_s"]
     normal_pre = max(src_pre - cfg["sp"] - cfg["R"] * cfg["ru"], 0)
@@ -246,9 +317,9 @@ def layout(shot, preset: dict, fps: int) -> tuple[int, int]:
 
 
 def build_segment(shot, preset: dict, *, fps: int, energy: float = 0.8, drop: bool = False,
-                  frames: tuple[int, int] | None = None) -> Segment:
-    imp, total = frames or layout(shot, preset, fps)
-    cfg = speed_cfg(preset, shot.streak)
+                  frames: tuple[int, int] | None = None, bpm: float | None = None) -> Segment:
+    imp, total = frames or layout(shot, preset, fps, bpm)
+    cfg = speed_cfg(preset, shot.streak, bpm)
     seg = Segment(index=0, shot=shot.describe(), video_path=shot.video_path, clip_duration=shot.clip_duration,
                   cut_in=0, cut_out=total, impact_frame=imp)
     seg.pieces = solve_pieces(shot.anchor_time, shot.clip_duration, imp / fps, (total - imp) / fps, cfg)
@@ -292,10 +363,11 @@ def plan(kills: list, req: dict, *, before: bool = False) -> dict:
     preset = effective_preset(spec["base"], spec["overrides"])
     shot = find_shot(kills, preset, spec["shot_id"], spec["kill_index"])
     fps = spec["fps"]
-    frames = layout(shot, preset, fps)          # the "before" keeps the same window and impact frame
+    frames = layout(shot, preset, fps, spec["bpm"])          # the "before" keeps the same window and impact frame
     if before:
         preset = before_preset(preset)
-    seg = build_segment(shot, preset, fps=fps, energy=spec["energy"], drop=spec["drop"], frames=frames)
+    seg = build_segment(shot, preset, fps=fps, energy=spec["energy"], drop=spec["drop"], frames=frames,
+                        bpm=spec["bpm"])
     probe = media.probe_clip(seg.video_path)
     beats, energies = beat_grid(seg, fps, spec["bpm"], spec["energy"])
     sp = processor.plan_segment(seg, preset["effects"], preset["speed"], fps=fps, src_w=probe["width"],
@@ -307,7 +379,7 @@ def plan(kills: list, req: dict, *, before: bool = False) -> dict:
 def curves_payload(kills: list, req: dict) -> dict:
     p = plan(kills, req)
     seg, shot = p["seg"], p["shot"]
-    return {"curves": p["plan"].curves(), "fps": p["spec"]["fps"], "frames": seg.frames,
+    return {"curves": p["plan"].curves(), "fine": p["plan"].curves(4), "fps": p["spec"]["fps"], "frames": seg.frames,
             "impact_frame": seg.impact_frame, "events": seg.events,
             "shot": {"operator": shot.operator, "map": shot.map, "streak": shot.streak,
                      "kill_times": shot.kill_times},

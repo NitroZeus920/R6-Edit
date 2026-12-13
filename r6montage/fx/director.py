@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import curves
+from . import curves, timing
 
 STREAK_BASE = {1: 0.35, 2: 0.5, 3: 0.7, 4: 0.85, 5: 1.0}
 
@@ -93,18 +93,26 @@ class Camera:
     ty: np.ndarray
 
 
+WOBBLE_SIZE = (1.0, 0.75)     # shake is wider than it is tall
+WOBBLE_RATE = (1.0, 1.13)
+WOBBLE_MIN = 0.35              # least share of its size each axis must reach
+WOBBLE_SMOOTH = 1.0            # weight of smoothness against dying away
+
+
 class ShotDirector:
     """Curves for one segment. All times are segment-local output seconds."""
 
     def __init__(self, events: list[dict], effects: dict, *, duration: float, fps: int, src_w: int, src_h: int,
                  beats: list[float] | None = None, beat_energy: list[float] | None = None,
-                 freezes: list[tuple[float, float]] | None = None):
+                 freezes: list[tuple[float, float]] | None = None,
+                 cuts: list[tuple[float, str, str, float]] | None = None):
         self.fx, self.duration, self.fps = effects, duration, fps
         self.src_w, self.src_h = src_w, src_h
         self.hits = plan_hits(events, effects)
         self.beats = beats or []
         self.beat_energy = beat_energy or [0.0] * len(self.beats)
         self.freezes = freezes or []
+        self.cuts = cuts or []
         d = effects.get('director', {})
         accent_names = {'rotation', 'flash', 'bloom', 'chromatic'}
         last_accent = -1e9
@@ -132,11 +140,42 @@ class ShotDirector:
                 if eligible:
                     last_accent = h.t
         self._zoom_margin_cache: tuple | None = None
+        self._wobbles: dict[int, list[tuple[int, float]]] = {}
 
     # ------------------------------------------------------------------ camera
-    def _attack(self, cfg: dict, hit: Hit) -> float:
-        a = cfg.get("attack_s", 0.06)
-        return a * (2.0 if hit.approximate else 1.0)   # approximate timestamps: softer onset
+    def _env(self, name: str, t, hit: Hit):
+        return timing.envelope(name, self.fx.get("shake" if name == "kick" else name, {}), t, hit.t, fps=self.fps,
+                               shared=self.fx.get("timing"), soft=hit.approximate)
+
+    def _wobble(self, h: Hit, cfg: dict, f: float) -> list[tuple[int, float]]:
+        """(noise seed, sign) for the x and y wobble of one kill.
+
+        Random noise is as likely to peak 150 ms after the kill as on it, which reads as a second, late
+        hit. Of a few seeded candidates this takes the smoothest pair whose shake is clearly strongest
+        on the kill (what follows stays under about half of it, but does not have to vanish).
+        """
+        if id(h) not in self._wobbles:
+            t = h.t + np.arange(-8, int(3.2 * self.fps)) / (4 * self.fps)      # quarter frames
+            early = t <= h.t + 2.6 / self.fps
+            env, kick = self._env("shake", t, h), cfg.get("kick_px", 0.0) * self._env("kick", t, h)
+            picks = [(h.seed + 101 * j, side) for j in range(12) for side in (1.0, -1.0)]
+            axes, faint = [], []
+            for n, towards in enumerate(self._direction(cfg, h)):
+                noise = np.stack([side * env * curves.smooth_noise(t, seed + n, f * WOBBLE_RATE[n],
+                                                                   max_hz=curves.max_frequency_for(self.fps) * 0.65)
+                                  for seed, side in picks])
+                axes.append(kick * towards + WOBBLE_SIZE[n] * cfg.get("amplitude_px", 12) * noise)
+                # A still axis would count as smooth; both have to take part in the shake.
+                faint.append(np.maximum(WOBBLE_MIN - np.abs(noise).max(axis=-1), 0))
+            size = np.hypot(axes[0][:, None], axes[1][None])
+            peak = np.maximum(size[..., early].max(axis=-1), 1e-6)
+            later = size[..., ~early].max(axis=-1) / peak
+            jerk = [np.abs(a[:, 8:] - 2 * a[:, 4:-4] + a[:, :-8]).max(axis=-1) for a in axes]   # per frame
+            score = (np.maximum(later, 0.5) + WOBBLE_SMOOTH * np.hypot(jerk[0][:, None], jerk[1][None]) / peak
+                     + 3 * (faint[0][:, None] + faint[1][None]) + 2 * np.maximum(later - 0.85, 0))
+            i, j = np.unravel_index(int(score.argmin()), score.shape)
+            self._wobbles[id(h)] = [picks[i], (picks[j][0] + 1, picks[j][1])]
+        return self._wobbles[id(h)]
 
     def raw_camera(self, t) -> Camera:
         t = np.asarray(t, dtype=np.float64)
@@ -148,54 +187,37 @@ class ShotDirector:
         max_f = curves.max_frequency_for(self.fps)
         for h in self.hits:
             if "zoom" in h.fired:
-                amt = z_cfg.get("amount", 0.1) * h.fired["zoom"]
-                attack = self._attack(z_cfg, h)
-                onset = h.t - attack * (1. if z_cfg.get('peak_on_impact') else .5)
-                if z_cfg.get("release", "exp") == "spring":
-                    env = curves.pulse(t, onset, attack,
-                                       z_cfg.get("release_s", 0.45), z_cfg.get("attack_ease", "cubic_out"), "exp")
-                    env = env + 0.12 * curves.damped_spring(t, h.t + self._attack(z_cfg, h),
-                                                            z_cfg.get("spring_hz", 3.0), 0.35) * (t > h.t)
-                else:
-                    env = curves.pulse(t, onset, attack,
-                                       z_cfg.get("release_s", 0.45), z_cfg.get("attack_ease", "cubic_out"),
-                                       z_cfg.get("release", "exp"))
-                zoom *= 1 + amt * env
+                zoom *= 1 + z_cfg.get("amount", 0.1) * h.fired["zoom"] * self._env("zoom", t, h)
             if "shake" in h.fired:
-                amt = h.fired["shake"]
+                amt = h.fired["shake"] * self.src_w / 1920
                 f = min(s_cfg.get("freq_hz", 4.5), max_f * 0.8)
-                # At least 2.5 frames of rise: a shake that starts within one frame reads as a snap.
-                # The kick (below) carries the impact; the noise is the residual vibration that
-                # follows it, starting a frame later with a 3-frame rise (no snap, no sign fight).
-                rise = max(self._attack(s_cfg, h), 3.0 / self.fps)
-                env = curves.pulse(t, h.t + 1.0 / self.fps, rise, s_cfg.get("duration_s", 0.5), "sine",
-                                   s_cfg.get("decay", "exp"))
-                ampx = s_cfg.get("amplitude_px", 12) * amt * self.src_w / 1920
-                tx += ampx * env * curves.smooth_noise(t, h.seed, f, max_hz=max_f * 0.65)
-                ty += 0.75 * ampx * env * curves.smooth_noise(t, h.seed + 1, f * 1.13, max_hz=max_f * 0.65)
-                # A single directional kick on the hit (recoil feel), eased so it never snaps.
-                kick = s_cfg.get("kick_px", 0.0) * amt * self.src_w / 1920
+                # The kick carries the impact: one push along a direction that springs back. The noise
+                # rides on it and is what remains while the hit dies away.
+                dx, dy = self._direction(s_cfg, h)
+                kick = s_cfg.get("kick_px", 0.0) * amt
                 if kick:
-                    k_env = curves.pulse(t, h.t - 1.5 / self.fps, 3.0 / self.fps, s_cfg.get("kick_release_s", 0.18),
-                                         "sine", "sine")
-                    ang = (h.seed % 360) * math.pi / 180
-                    tx += kick * k_env * math.cos(ang) * 0.4
-                    ty += kick * k_env * (0.8 + 0.2 * math.sin(ang))
+                    k_env = self._env("kick", t, h)
+                    tx += kick * dx * k_env
+                    ty += kick * dy * k_env
+                env = self._env("shake", t, h)
+                ampx = s_cfg.get("amplitude_px", 12) * amt
+                # Same choice for every frame of the shot: see _wobble.
+                for axis, size, (seed, side), rate in zip((tx, ty), WOBBLE_SIZE, self._wobble(h, s_cfg, f), WOBBLE_RATE):
+                    axis += side * size * ampx * env * curves.smooth_noise(t, seed, f * rate, max_hz=max_f * 0.65)
                 if s_cfg.get("rotation_deg", 0):
-                    rot += s_cfg["rotation_deg"] * amt * env * curves.smooth_noise(t, h.seed + 2, f * 0.8, max_hz=max_f * 0.65)
+                    rot += s_cfg["rotation_deg"] * h.fired["shake"] * env * curves.smooth_noise(
+                        t, h.seed + 2, f * 0.8, max_hz=max_f * 0.65)
             if "rotation" in h.fired:
                 amt = r_cfg.get("degrees", 1.0) * h.fired["rotation"] * (1 if h.seed % 2 else -1)
-                env = curves.pulse(t, h.t - self._attack(r_cfg, h) * 0.5, self._attack(r_cfg, h),
-                                   r_cfg.get("release_s", 0.6), r_cfg.get("attack_ease", "cubic_out"), "exp")
-                rot += amt * env
+                rot += amt * self._env("rotation", t, h)
         bp = self.fx.get("beat_pulse", {})
         if bp.get("enabled"):
             last_pulse = -1e9
             for b, e in zip(self.beats, self.beat_energy):
                 if (e >= bp.get("min_energy", 0.7) and b - last_pulse >= bp.get('min_gap_s', 0.)
                         and not any(abs(b - h.t) < 0.25 for h in self.hits)):
-                    zoom *= 1 + bp.get("amount", 0.015) * e * curves.pulse(t, b - 0.02, 0.04,
-                                                                           bp.get("release_s", 0.22), "sine", "exp")
+                    zoom *= 1 + bp.get("amount", 0.015) * e * timing.envelope(
+                        "beat_pulse", bp, t, b, fps=self.fps, shared=self.fx.get("timing"))
                     last_pulse = b
         if z_cfg.get('enabled') and z_cfg.get('drift', 0):
             # Return to neutral at each cut: a gentle composed move, not permanent overscan.
@@ -207,7 +229,32 @@ class ShotDirector:
                 x = np.clip((t - a) / max(b - a, 1e-3), 0, 1)
                 after = curves.pulse(t, b, 1e-3, fz.get("push_release_s", 0.35), "linear", "cubic")
                 zoom *= 1 + push * np.where(t < b, curves.ease("cubic", x) * (t >= a), after)
+        tr = self.fx.get("transitions", {})
+        for at, side, kind, overlap in self.cuts:
+            move = self._cut_move(t, at, side, overlap)
+            if kind == "zoom":
+                # Push through the cut: the old shot accelerates in, the new one settles.
+                zoom *= 1 + tr.get("zoom_amount", 0.16) * move * (1.0 if side == "out" else 0.7)
+            elif kind == "whip":
+                # One pan across the cut: both shots travel the same way.
+                tx += tr.get("whip_shift", 0.06) * self.src_w * move * (1 if side == "out" else -1)
         return Camera(zoom=zoom, rot=rot, tx=tx, ty=ty)
+
+    def _cut_move(self, t, at: float, side: str, overlap: float):
+        """0 in the body of the shot, 1 at the far end of the overlap; at least 5 frames long."""
+        span = max(overlap * 1.5, 5 / self.fps)
+        if side == "out":
+            return curves.ease("cubic_in", (t - (at + overlap / 2 - span)) / span)
+        return 1 - curves.ease("cubic_out", (t - (at - overlap / 2)) / span)
+
+    @staticmethod
+    def _direction(cfg: dict, hit: Hit) -> tuple[float, float]:
+        """Unit-ish direction of the kick. auto: mostly vertical like recoil, varied per kill."""
+        ang = (hit.seed % 360) * math.pi / 180
+        side = 1.0 if hit.seed % 2 else -1.0
+        return {"vertical": (0.0, 1.0), "horizontal": (side, 0.0),
+                "diagonal": (0.7 * side, 0.7)}.get(cfg.get("direction", "auto"),
+                                                   (0.4 * math.cos(ang), 0.8 + 0.2 * math.sin(ang)))
 
     def required_zoom(self, cam: Camera) -> np.ndarray:
         """Smallest zoom that keeps every output corner inside the source image (no borders)."""
@@ -258,25 +305,31 @@ class ShotDirector:
         chroma = np.zeros_like(t)     # pixels of R/B separation at the frame edge
         desat = np.zeros_like(t)
         f_cfg, b_cfg, c_cfg = self.fx.get("flash", {}), self.fx.get("bloom", {}), self.fx.get("chromatic", {})
+        pulses = []
         for h in self.hits:
             if "flash" in h.fired:
-                attack = f_cfg.get('attack_s', 1 / 30)
-                onset = h.t - (attack if f_cfg.get('peak_on_impact') else .5 / self.fps)
-                env = curves.pulse(t, onset, attack, f_cfg.get("release_s", 0.25),
-                                   "sine", f_cfg.get("release", "exp"))
-                exposure += f_cfg.get("stops", 1.0) * h.fired["flash"] * env
+                pulses.append(f_cfg.get("stops", 1.0) * h.fired["flash"] * self._env("flash", t, h))
             if "bloom" in h.fired:
-                env = curves.pulse(t, h.t - 0.5 / self.fps, 1 / 30, b_cfg.get("release_s", 0.35), "sine", "exp")
-                bloom += b_cfg.get("strength", 0.6) * h.fired["bloom"] * env
+                bloom += b_cfg.get("strength", 0.6) * h.fired["bloom"] * self._env("bloom", t, h)
             if "chromatic" in h.fired:
-                env = curves.pulse(t, h.t - 0.5 / self.fps, 1 / 30, c_cfg.get("release_s", 0.2), "sine", "exp")
-                chroma += c_cfg.get("amount_px", 5) * h.fired["chromatic"] * env
+                chroma += c_cfg.get("amount_px", 5) * h.fired["chromatic"] * self._env("chromatic", t, h)
         fz = self.fx.get("freeze", {})
         for a, b in self.freezes:
             ins = curves.pulse(t, a, 0.06, max(b - a, 0.05) + fz.get("desat_release_s", 0.25), "sine", "sine")
             desat = np.maximum(desat, fz.get("desaturate", 0.0) * ins)
             if fz.get("flash_stops"):
-                exposure += fz["flash_stops"] * curves.pulse(t, a, 1 / 30, 0.2, "sine", "exp")
+                pulses.append(fz["flash_stops"] * curves.pulse(t, a, 1 / 30, 0.2, "sine", "exp"))
+        tr = self.fx.get("transitions", {})
+        for at, _, kind, overlap in self.cuts:
+            if kind == "flash":       # the same pulse in both shots, so the light carries over the cut
+                rise = max(overlap / 2, 2 / self.fps)
+                pulses.append(tr.get("flash_stops", 1.3) * curves.pulse(t, at - rise, rise, 0.22, "sine", "exp"))
+        if pulses:
+            # Overlapping pulses (kill flash + freeze flash, rapid kills) must not add up to a
+            # white-out: the total stays close to the strongest one.
+            exposure = np.sum(np.array(pulses) ** 4, axis=0) ** 0.25
+        # One light budget: while the flash is up, the glow steps back.
+        bloom *= 1 - 0.5 * np.clip(exposure / 1.5, 0, 1)
         return {"exposure": exposure, "bloom": np.clip(bloom, 0, 2), "chroma": chroma, "desat": np.clip(desat, 0, 1)}
 
     def summary(self) -> list[dict]:

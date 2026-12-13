@@ -11,6 +11,8 @@ from sequence_fixtures import sequence_library
 from r6montage import selection, timeline
 from r6montage.config import list_presets, load_preset
 
+RECORDED_XFADE = {'cut': 'fade', 'flash': 'fadewhite', 'zoom': 'zoomin', 'whip': 'smoothleft',
+                  'dissolve': 'dissolve', 'dip': 'fadeblack'}
 GOLDEN = json.loads((Path(__file__).parent / 'golden' / 'dynamic_timelines.json').read_text(encoding='utf-8'))
 
 
@@ -23,7 +25,11 @@ def test_dynamic_montage_is_unchanged(key):
     groups = selection.select_groups(lib(), p, 40, seed=int(seed))
     tl = timeline.build_timeline(groups, synthetic_analysis(), p, target_s=40, fps=30, width=1920, height=1080,
                                  seed=int(seed))
-    blob = json.dumps(tl.to_dict(), sort_keys=True, default=str)
+    plan = tl.to_dict()
+    for seg in plan['segments']:                  # how a cut is drawn is the effects engine's business now
+        seg.pop('transition_out')
+        seg['transition_in']['xfade'] = RECORDED_XFADE[seg['transition_in']['type']] if seg['index'] else 'fade'
+    blob = json.dumps(plan, sort_keys=True, default=str)
     assert hashlib.sha256(blob.encode()).hexdigest() == GOLDEN[key]
 
 

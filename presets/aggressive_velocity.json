@@ -28,7 +28,7 @@
     "post_speed": 1.25,
     "ease": "cubic",
     "ease_s": 0.16,
-    "slowmo_mode": "blend"
+    "slowmo_mode": "flow"
   },
   "effects": {
     "director": {
@@ -42,9 +42,12 @@
     },
     "zoom": {
       "amount": 0.12,
-      "attack_s": 0.06,
+      "attack_s": 0.1,
       "release_s": 0.38,
-      "attack_ease": "cubic_out",
+      "attack_ease": "sine",
+      "release": "spring",
+      "spring_hz": 2.6,
+      "overshoot": 0.08,
       "min_intensity": 0.3
     },
     "shake": {

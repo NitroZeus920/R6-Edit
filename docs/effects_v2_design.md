@@ -99,7 +99,7 @@ shake band limit (components folded into the band, never dropped).
 - **Kill freezes ring out.** During a freeze the game audio continues from the kill instant at
   normal speed and fades out, so the gunshot lands on the frame instead of being silenced. After the
   freeze the slowed audio resumes from the kill instant, so a short tail can be heard twice, quietly.
-- **Slow motion is honest.** 30 fps sources slowed to 0.3× use real frames, either nearest
+- **Slow motion is honest.** (Superseded for the default mode, see section 8.) 30 fps sources slowed to 0.3× use real frames, either nearest
   (`slowmo_mode: nearest`) or a two-frame blend (`blend`). No frames are synthesised and nothing
   is presented as true high-frame-rate footage. Motion blur uses optical flow measured between
   real neighbouring frames to smear moving content; static HUD pixels stay sharp.
@@ -125,3 +125,34 @@ were all confirmed and fixed:
 Process note: on this Windows machine, Codex's sandbox rejected every shell command, including
 read-only `git diff`, and write mode never ran a command. Round 1 and round 2 reviews were done
 from embedded source; Claude implemented the Effect Lab after two failed Codex write attempts.
+
+## 8. Rework of 2026-12-14: what looked unnatural and what changed
+
+Every effect was rendered alone on a real ace before and after. Faults seen in the old frames and
+their fixes:
+
+| Seen | Cause | Now |
+| --- | --- | --- |
+| Double images in slow motion | two-frame blend | `slowmo_mode: flow`: motion-compensated in-between pictures, HUD as its own still layer |
+| Zoom jumping about 15% in one frame | attack shorter than a frame | minimum attack in output frames; spring release with a set overshoot |
+| Flash, bloom and freeze flash burning out (5.8% white pixels) | lights simply added up | one light budget, highlight-safe exposure curve, soft-knee bloom (at most 0.3%) |
+| One nearly white frame at a cut; "zoom" cut magnified to pixels | FFmpeg `fadewhite` / `zoomin` | transitions drawn by the director in both shots, FFmpeg only cross-fades |
+| Shake hitting a second time 100-200 ms late (10-66% of kills by preset) | random noise phase | `_wobble` picks, from seeded candidates, the smoothest one that is strongest on the kill |
+
+**Shared clock** (`fx/timing.py`). `SHAPES` holds each effect's lead, minimum attack and default
+curves; `effects.timing` (`offset_s`, `attack_scale`, `release_scale`) moves or stretches all of
+them together. Slowing down and speeding up have their own length and easing (`speed.decel_*`,
+`speed.accel_*`). `freeze.sync_to_beat` rounds the hold to sixteenth notes.
+
+**In-between pictures.** Optical flow is measured in both directions. A pair is interpolated only if
+at most 28% of the picture is unreliable (`MAX_UNRELIABLE`: the two directions do not cancel out, or
+the warped pictures disagree); otherwise the real frame is shown. The limit was set on 260 frame
+pairs around real kills. In a held-out frame test of the prototype, the plain blend scored the
+better PSNR (median 22.2 against 21.3 dB) although its pictures were visibly doubled: flow trades
+small position errors for sharp pictures.
+
+**Cuts.** Dynamic Montage plans are unchanged except that Dark Phonk and Impact Phonk now hold
+freezes on the beat grid, which shifts some cuts; their fingerprints in `tests/golden` were
+regenerated. The fingerprint test ignores how a transition is drawn.
+
+Rendered pictures are cached by `PIPELINE_VERSION`; raise it after any change to the look.

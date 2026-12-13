@@ -21,7 +21,7 @@ from . import audio_mix, effects, history, library, media, medal, music, overlay
 from .config import cache_dir, deep_merge, load_preset, load_settings, resolve_dir
 from .timeline import Timeline, build_timeline
 
-PIPELINE_VERSION = 9
+PIPELINE_VERSION = 13
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440)}
 EFFECT_KEYS = ["speed_ramp", "shake", "zoom", "flash", "motion_blur", "freeze", "rotation", "chromatic", "bloom",
                "beat_pulse", "transitions", "color_grade", "beat_sync", "overlays", "letterbox", "grain"]

@@ -123,6 +123,18 @@ def damped_spring(t, t0: float, freq_hz: float, damping: float):
     return np.where(t >= t0, env / peak, 0.0)
 
 
+def spring_release(t, t0: float, freq_hz: float, overshoot: float):
+    """1 until t0, then lets go like a damped spring: leaves its peak without a kink, swings past
+    the rest position by `overshoot` (share of the amplitude) once, and settles at 0."""
+    t = np.asarray(t, dtype=np.float64)
+    dt = np.maximum(t - t0, 0.0)
+    ln = np.log(min(max(overshoot, 1e-3), 0.9))
+    zeta = -ln / np.sqrt(np.pi ** 2 + ln ** 2)          # overshoot = exp(-pi*zeta/sqrt(1-zeta^2))
+    wd = 2 * np.pi * freq_hz
+    decay = wd * zeta / np.sqrt(1 - zeta ** 2)
+    return np.exp(-decay * dt) * (np.cos(wd * dt) + decay / wd * np.sin(wd * dt))
+
+
 # ----------------------------------------------------------------------------- noise
 
 def smooth_noise(t, seed: int, freq_hz: float, octaves: int = 2, max_hz: float | None = None):

@@ -33,7 +33,7 @@
     "post_speed": 1.0,
     "ease": "quint",
     "ease_s": 0.35,
-    "slowmo_mode": "blend"
+    "slowmo_mode": "flow"
   },
   "effects": {
     "director": {

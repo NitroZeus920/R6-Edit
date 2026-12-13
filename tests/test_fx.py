@@ -164,7 +164,7 @@ def test_all_effects_off_is_bit_exact_identity():
 
 
 def test_exposure_flash_keeps_blacks_black():
-    lut = processor._exposure_lut(1.5, 0)
+    lut = processor._exposure_lut(1.5)
     assert lut[0] == 0 and lut[8] < 20            # blacks are multiplied, not lifted
     assert lut[255] == 255 and lut[128] > 160     # mids brighten, highlights roll off to white
     assert np.all(np.diff(lut.astype(int)) >= 0)

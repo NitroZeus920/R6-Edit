@@ -172,6 +172,23 @@
   </section>
 
   <section class="panel output">
+    <div class="quick">
+      <div class="outhead"><h2>Effect intensity</h2>
+        <label class="check small"><input type="checkbox" id="qSolo"> Preview this effect alone</label></div>
+      <canvas id="qGraph" height="200" aria-label="Intensity of the selected effect around the kill"></canvas>
+      <p class="muted small" id="qNote">Computed by the render engine for the selected kill.</p>
+      <div class="quickgrid">
+        <label>Effect <select id="qEffect"></select></label>
+        <label id="qCurveWrap">Animation curve <select id="qCurve"></select></label>
+        <label>Intensity <output id="qStrengthVal">0%</output>
+          <input type="range" id="qStrength" min="0" max="100" step="1"></label>
+        <label id="qDurWrap">Duration <output id="qDurVal">0 ms</output>
+          <input type="range" id="qDur" min="50" max="1000" step="10"></label>
+      </div>
+      <div class="actions"><label class="check"><input type="checkbox" id="qOn"> Effect on</label>
+        <button class="ghost" id="qCopy">Copy effect settings</button>
+        <span class="muted small" id="qCopyMsg" role="status"></span></div>
+    </div>
     <div class="outhead labhead"><h2>Timing curves</h2>
       <div class="chips" id="labLegend"></div></div>
     <canvas id="labGraph" height="220"></canvas>

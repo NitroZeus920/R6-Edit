@@ -102,6 +102,13 @@ def load_preset(preset_id: str) -> dict:
     preset = base
     for data in reversed(chain):
         preset = deep_merge(preset, {k: v for k, v in data.items() if k != "extends"})
+    speed = preset.get("speed")
+    if speed:
+        # Slowing down and speeding up are shaped separately; a preset that only gives one easing
+        # (older and custom presets) uses it for both.
+        for side in ("decel", "accel"):
+            speed.setdefault(side + "_s", speed.get("ease_s", 0.22))
+            speed.setdefault(side + "_ease", speed.get("ease", "sine"))
     preset["id"] = preset_id
     preset["custom"] = preset_id.startswith("user_")
     preset["extends"] = chain[0].get("extends")

@@ -79,6 +79,9 @@ The **Effect Lab** tab tunes effects on a single kill before you commit to a who
 4. **Render preview** renders the shot twice with the same engine as final montages: once edited,
    once untouched. Compare them with the wipe slider or side by side, step frame by frame, or play
    at ½× or ¼×.
+   The **Effect intensity** panel on the right is the quick way in: choose one effect, see its curve
+   around the kill, and set intensity, duration and animation curve. "Preview this effect alone"
+   renders it with every other effect off; "Copy effect settings" copies its preset JSON.
 5. **Save preset** stores your settings as `presets/user_<name>.json`. The preset appears (marked ★)
    in the montage preset list and stays there for future montages. Built-in presets are never
    modified; **Reset** discards unsaved Lab changes.
@@ -167,17 +170,19 @@ or downbeats depending on energy. Slow-mo never reads outside the clip.
 
 **Rendering (Effects Engine V2).** Each shot is decoded by FFmpeg as raw frames and rendered in
 Python/OpenCV from continuous curves, then FFmpeg applies the framing, colour grade and letterbox
-and encodes it. A shot *director* rates every kill (streak, headshot, music energy, drops, recent
+and encodes it. All impact effects share one clock (`fx/timing.py`): they peak together on the kill
+and take at least a few frames to get there, so nothing jumps within one frame. A shot *director* rates every kill (streak, headshot, music energy, drops, recent
 kills) and only fires the effects whose activation thresholds that kill passes, so small kills stay
 clean and multikills on a drop get the full treatment. Speed changes follow an eased, continuous
 speed curve whose integral is pinned so the kill frame lands exactly on the beat. Camera zoom,
 band-limited shake, kick and rotation are one transform with an automatically smoothed overscan
-(no black borders, no zoom pumping). Motion blur integrates real frames across a virtual shutter,
+(no black borders, no zoom pumping). Flash, zoom and whip transitions are drawn by the same engine
+in both shots, so movement and light carry across the cut. Motion blur integrates real frames across a virtual shutter,
 including the camera move, plus optical-flow blur on fast footage (static HUD stays sharp).
 Exposure flashes work in linear light with a highlight roll-off (blacks stay black); bloom,
 chromatic aberration and freeze desaturation are available per preset. Game audio is retimed
 with exactly the same curve as the picture. Shots render in parallel (about 30 fps total on a
-Ryzen 5 5600X with 3 workers) and are cached; shots are joined with xfade transitions; HyperFrames
+Ryzen 5 5600X with 3 workers) and are cached; shots are joined with short cross-fades; HyperFrames
 renders the kill badges and title as a transparent overlay (preview mode uses FFmpeg text instead,
 for speed). Encoding uses AMD AMF (`h264_amf`) when a real test encode succeeds, otherwise libx264.
 Design notes and measurements: `docs/effects_v2_design.md`.
@@ -205,8 +210,10 @@ retried on the CPU; a failed encode deletes its half-written `.partial.mp4`.
 - **60 FPS:** your clips are 30 fps. A 60 fps export shows each gameplay frame twice; only the
   zooms, shake and transitions move at 60. No frames are invented.
 - **1440p** is upscaled from 1080p: sharper delivery on YouTube, no extra detail.
-- Slow motion shows real frames (nearest, or a two-frame blend); no frames are synthesised.
-  Optical flow is only used to add motion blur, never to invent in-between frames.
+- Slow motion (`slowmo_mode: flow`) estimates in-between pictures from the two real frames around
+  them; that is an estimate, not true high-frame-rate footage. When the motion cannot be followed
+  (hard recoil, whip pans) the real frame is shown instead, so those moments step visibly. Small
+  text over a fast-moving weapon can still bend slightly. `blend` and `nearest` use real frames only.
 - Camera shake moves the whole picture, including the crosshair baked into the footage (small,
   short movements; off in Clean Competitive and Minimal).
 - Final renders with overlays take a few minutes (HyperFrames renders every overlay frame in

@@ -43,7 +43,7 @@
     "post_speed": 1.0,
     "ease": "sine",
     "ease_s": 0.22,
-    "slowmo_mode": "blend"
+    "slowmo_mode": "flow"
   },
   "effects": {
     "director": {
@@ -54,6 +54,11 @@
       "non_anchor_scale": 0.6,
       "cooldown_s": 0.35,
       "cooldown_scale": 0.5
+    },
+    "timing": {
+      "offset_s": 0.0,
+      "attack_scale": 1.0,
+      "release_scale": 1.0
     },
     "speed_ramp": {
       "enabled": true
@@ -71,6 +76,8 @@
       "release_s": 0.5,
       "attack_ease": "sine",
       "release": "exp",
+      "spring_hz": 3.0,
+      "overshoot": 0.12,
       "min_intensity": 0.3,
       "intensity_scaling": 1.0
     },
@@ -83,16 +90,20 @@
       "decay": "exp",
       "kick_px": 6,
       "kick_release_s": 0.18,
-      "attack_s": 0.04,
+      "kick_rebound": 0.25,
+      "direction": "auto",
+      "attack_s": 0.1,
+      "attack_ease": "sine",
       "min_intensity": 0.45,
       "intensity_scaling": 1.0
     },
     "rotation": {
       "enabled": false,
       "degrees": 1.2,
-      "attack_s": 0.08,
+      "attack_s": 0.1,
       "release_s": 0.6,
-      "attack_ease": "cubic_out",
+      "attack_ease": "sine",
+      "release": "exp",
       "min_intensity": 0.7,
       "intensity_scaling": 1.0
     },
@@ -101,6 +112,7 @@
       "stops": 0.9,
       "attack_s": 0.033,
       "release_s": 0.22,
+      "attack_ease": "sine",
       "release": "exp",
       "min_intensity": 0.55,
       "intensity_scaling": 1.0
@@ -108,20 +120,27 @@
     "bloom": {
       "enabled": false,
       "strength": 0.5,
+      "attack_s": 0.05,
       "release_s": 0.35,
+      "attack_ease": "sine",
+      "release": "exp",
       "min_intensity": 0.6,
       "intensity_scaling": 1.0
     },
     "chromatic": {
       "enabled": false,
       "amount_px": 5,
+      "attack_s": 0.05,
       "release_s": 0.2,
+      "attack_ease": "sine",
+      "release": "exp",
       "min_intensity": 0.7,
       "intensity_scaling": 1.0
     },
     "freeze": {
       "enabled": false,
       "duration_s": 0.35,
+      "sync_to_beat": true,
       "min_streak": 3,
       "push_zoom": 0.04,
       "push_release_s": 0.35,
@@ -133,7 +152,10 @@
       "enabled": false,
       "amount": 0.015,
       "min_energy": 0.7,
-      "release_s": 0.22
+      "attack_s": 0.06,
+      "release_s": 0.22,
+      "attack_ease": "sine",
+      "release": "exp"
     },
     "transitions": {
       "enabled": true,
@@ -142,7 +164,10 @@
         "flash",
         "zoom"
       ],
-      "duration_s": 0.2
+      "duration_s": 0.2,
+      "zoom_amount": 0.16,
+      "whip_shift": 0.06,
+      "flash_stops": 1.3
     },
     "color_grade": {
       "enabled": true

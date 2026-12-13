@@ -6,10 +6,10 @@
   "selection": {"cluster_gap_s": 1.7, "story_min_streak": 5, "max_shots_per_play": 2},
   "scoring": {"fast_kill_bonus": 24, "headshot": 8, "map_repeat_penalty": 6},
   "pacing": {"context_pre_s": 0.9, "context_post_s": 0.45, "min_shot_s": 1.0, "max_shot_s": 2.8, "cut_on_low_energy": "downbeat", "cut_on_high_energy": "beat"},
-  "speed": {"ramp_up_speed": 2.1, "ramp_up_s": 0.24, "slow_speed": 0.45, "slow_pre_s": 0.1, "slow_post_s": 0.14, "post_speed": 1.35, "ease": "cubic", "ease_s": 0.16, "slowmo_mode": "blend"},
+  "speed": {"ramp_up_speed": 2.1, "ramp_up_s": 0.24, "slow_speed": 0.45, "slow_pre_s": 0.1, "slow_post_s": 0.14, "post_speed": 1.35, "ease": "cubic", "ease_s": 0.16, "slowmo_mode": "flow"},
   "effects": {
     "director": {"intensity": 1.06, "energy_weight": 0.8, "max_accents": 2, "accent_patterns": [["chromatic"], ["flash", "rotation"]], "accent_cooldown_s": 0.9},
-    "zoom": {"amount": 0.09, "attack_s": 0.075, "release_s": 0.24, "attack_ease": "cubic_out", "peak_on_impact": true, "min_intensity": 0.4},
+    "zoom": {"amount": 0.09, "attack_s": 0.1, "release_s": 0.24, "attack_ease": "sine", "release": "spring", "spring_hz": 3.6, "overshoot": 0.06, "peak_on_impact": true, "min_intensity": 0.4},
     "shake": {"amplitude_px": 6, "kick_px": 6, "rotation_deg": 0.18, "duration_s": 0.25, "kick_release_s": 0.12, "freq_hz": 3.8, "min_intensity": 0.65},
     "rotation": {"enabled": true, "degrees": 0.65, "release_s": 0.22, "min_intensity": 1.0, "min_accent": 0.55},
     "flash": {"stops": 0.65, "attack_s": 0.04, "release_s": 0.12, "min_intensity": 0.9, "min_accent": 0.5, "peak_on_impact": true},

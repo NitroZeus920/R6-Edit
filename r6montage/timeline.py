@@ -14,12 +14,16 @@ import hashlib
 import math
 from dataclasses import asdict, dataclass, field
 
+from .fx.timing import freeze_hold
 from .selection import Group, Shot
 
 STREAK_BADGES = {2: "DOUBLE", 3: "3K", 4: "4K", 5: "ACE"}
+# How two shots are joined. The character of flash, zoom and whip comes from the effects engine, which
+# moves and lights both shots through the cut (fx/director.py); FFmpeg only cross-fades them. Its own
+# fadewhite / zoomin / dissolve burn out, tear the picture up or add noise for a frame.
 XFADE_TYPES = {
-    "cut": "fade", "flash": "fadewhite", "zoom": "zoomin", "whip": "smoothleft",
-    "dissolve": "dissolve", "dip": "fadeblack", "blur": "hblur",
+    "cut": "fade", "flash": "fade", "zoom": "fade", "whip": "fade",
+    "dissolve": "fade", "dip": "fadeblack", "blur": "hblur",
 }
 
 
@@ -51,6 +55,7 @@ class Segment:
     pieces: list[Piece] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)   # kills, segment-local seconds
     transition_in: dict = field(default_factory=lambda: {"type": "cut", "xfade": "fade", "frames": 0})
+    transition_out: dict = field(default_factory=lambda: {"type": "cut", "frames": 0})
     beats: list = field(default_factory=list)          # [(segment-local t, music energy)]
 
     @property
@@ -186,8 +191,7 @@ class _Layout:
         s = self.p["speed"]
         fx = self.p["effects"]
         enabled = s.get("enabled", True) and fx["speed_ramp"].get("enabled", True)
-        freeze = fx["freeze"]
-        f = freeze["duration_s"] if freeze.get("enabled") and streak >= freeze.get("min_streak", 3) else 0.0
+        f = freeze_hold(fx["freeze"], streak, self.a.get("bpm"))
         if not enabled:
             return {"pre": 1.0, "ru": 1.0, "R": 0.0, "ss": 1.0, "sp": 0.0, "so": 0.0, "post": 1.0, "f": f}
         cfg = {"pre": s["pre_speed"], "ru": s["ramp_up_speed"], "R": s["ramp_up_s"], "ss": s["slow_speed"],
@@ -874,7 +878,9 @@ def build_timeline(groups: list[Group], analysis: dict, preset: dict, *, target_
         n = min(n, max(1, (prev.cut_out - prev.cut_in) // 2), max(1, (seg.cut_out - seg.cut_in) // 2))
         prev.tail = math.ceil(n / 2)
         seg.head = n - prev.tail
-        seg.transition_in = {"type": kind if n > 1 else "cut", "xfade": XFADE_TYPES.get(kind, "fade"), "frames": n}
+        kind = kind if n > 1 else "cut"
+        seg.transition_in = {"type": kind, "xfade": XFADE_TYPES.get(kind, "fade"), "frames": n}
+        prev.transition_out = {"type": kind, "frames": n}
     for seg in segments:
         _add_handles(seg, fps)
         if seg.shot.get('cropped_kill_ids'):

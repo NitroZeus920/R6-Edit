@@ -6,7 +6,7 @@
   "composition": {"climax_fraction": 0.6, "opening_context_s": 1.4, "variation": 0.12, "fade_in_s": 0.18, "fade_out_s": 0.85},
   "selection": {"cluster_gap_s": 3.5, "story_min_streak": 3, "max_shots_per_play": 3},
   "pacing": {"context_pre_s": 1.7, "context_post_s": 1.2, "min_shot_s": 2.4, "max_shot_s": 6.0},
-  "speed": {"slow_speed": 0.65, "slow_pre_s": 0.2, "slow_post_s": 0.35, "ease_s": 0.3, "slowmo_mode": "blend"},
+  "speed": {"slow_speed": 0.65, "slow_pre_s": 0.2, "slow_post_s": 0.35, "ease_s": 0.3, "slowmo_mode": "flow"},
   "effects": {
     "director": {"intensity": 0.85, "max_accents": 1, "accent_patterns": [["bloom"]], "accent_cooldown_s": 2.2},
     "zoom": {"amount": 0.025, "attack_s": 0.22, "release_s": 0.75, "peak_on_impact": true, "drift": 0.012, "min_intensity": 0.6},

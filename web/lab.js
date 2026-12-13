@@ -18,11 +18,25 @@ const SERIES = [
   { key: "desat", label: "Desaturate", color: "#8b93a6", unit: "", norm: (v) => v },
 ];
 
+const CURVE_NAME = { exp: "Natural decay", expo_out: "Ease out expo", cubic_out: "Ease out cubic",
+  quad_out: "Ease out quad", back_out: "Ease out back", sine: "Ease in-out sine", cubic: "Ease in-out cubic",
+  quint: "Ease in-out quint", expo: "Ease in-out expo", linear: "Linear", spring: "Spring",
+  auto: "Auto (varies per kill)" };
+const curveName = (o) => CURVE_NAME[o] || o.replace(/_/g, " ");
+
 const getPath = (o, p) => p.reduce((a, k) => (a == null ? undefined : a[k]), o);
 function setPath(o, p, v) {
   let a = o;
   for (const k of p.slice(0, -1)) a = a[k] ?? (a[k] = {});
   a[p[p.length - 1]] = v;
+}
+// Settings saved by an older version miss newer controls: fill the gaps from the preset.
+function fillGaps(cur, base) {
+  for (const [k, v] of Object.entries(base)) {
+    if (cur[k] === undefined) cur[k] = clone(v);
+    else if (v && typeof v === "object" && !Array.isArray(v)) fillGaps(cur[k], v);
+  }
+  return cur;
 }
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
@@ -33,6 +47,7 @@ window.labOpen = async function () {
     L.schema = await api("/api/lab/schema");
     fillBase();
     buildLegend();
+    buildQuick();
     await loadBase(store.get("lab_base", $("labBase").value));
   } catch (e) {
     L.ready = false;
@@ -54,7 +69,7 @@ async function loadBase(id) {
   const p = await api("/api/lab/preset/" + encodeURIComponent(id));
   if (gen !== L.baseGen) return;          // a newer preset was chosen meanwhile
   L.base = { speed: p.speed, effects: p.effects };
-  L.cur = store.get("lab_cur_" + id, null) || clone(L.base);
+  L.cur = fillGaps(store.get("lab_cur_" + id, null) || {}, L.base);
   if (p.custom) { $("labName").value = p.name; $("labDesc").value = p.description; }
   buildCards();
   await loadShots();
@@ -109,7 +124,7 @@ function control(c) {
   }
   if (c.kind === "select") {
     const sel = el("select", {});
-    for (const o of c.options) sel.append(el("option", { value: o }, o.replace(/_/g, " ")));
+    for (const o of c.options) sel.append(el("option", { value: o }, curveName(o)));
     sel.value = v ?? c.options[0];
     sel.onchange = () => changed(c.path, sel.value);
     const wrap = el("label", { class: "ctl" }, el("span", { class: "name" }, c.label), sel);
@@ -153,21 +168,161 @@ function buildCards() {
     d.append(sum, body);
     box.append(d);
   }
+  syncQuick();
+}
+
+// ----------------------------------------------------------------------------- quick editor (one effect)
+
+const quick = () => L.schema.quick.find((q) => q.id === $("qEffect").value) || L.schema.quick[0];
+
+function buildQuick() {
+  const sel = $("qEffect");
+  sel.innerHTML = "";
+  for (const q of L.schema.quick) sel.append(el("option", { value: q.id }, q.label));
+  sel.value = store.get("lab_quick", "shake");
+  if (!L.schema.quick.some((q) => q.id === sel.value)) sel.value = L.schema.quick[0].id;
+}
+
+function syncQuick() {
+  if (!L.cur || !L.schema) return;
+  const q = quick(), [path, lo, hi] = q.strength[0];
+  const pct = Math.round(100 * ((getPath(L.cur, path) ?? lo) - lo) / (hi - lo));
+  $("qStrength").value = pct;
+  $("qStrengthVal").textContent = pct + "%";
+  $("qOn").checked = !!getPath(L.cur, q.toggle);
+  $("qDurWrap").classList.toggle("hidden", !q.duration);
+  if (q.duration) {
+    const ms = Math.round((getPath(L.cur, q.duration.paths[0]) ?? 0) * 1000);
+    $("qDur").min = q.duration.min; $("qDur").max = q.duration.max;
+    $("qDur").value = ms;
+    $("qDurVal").textContent = ms + " ms";
+  }
+  $("qCurveWrap").classList.toggle("hidden", !q.curve);
+  if (q.curve) {
+    const sel = $("qCurve");
+    sel.innerHTML = "";
+    for (const o of q.options) sel.append(el("option", { value: o }, curveName(o)));
+    sel.value = getPath(L.cur, q.curve[0]) ?? q.options[0];
+  }
+  drawQuick();
+}
+
+function quickChanged() {
+  store.set("lab_cur_" + $("labBase").value, L.cur);
+  buildCards();
+  refresh();
+}
+
+function setStrength(pct) {
+  const q = quick(), [path, lo, hi] = q.strength[0];
+  const round = (v) => +v.toFixed(4);
+  const old = getPath(L.cur, path) ?? lo, now = lo + (hi - lo) * pct / 100;
+  setPath(L.cur, path, round(now));
+  for (const [p, lo2, hi2] of q.strength.slice(1)) {        // keep the kick and the wobble in proportion
+    const v = old > lo ? (getPath(L.cur, p) ?? 0) * (now / old) : lo2 + (hi2 - lo2) * pct / 100;
+    setPath(L.cur, p, round(Math.min(hi2, v)));
+  }
+}
+
+function quickSeries(c, key) {
+  if (key === "shake") return c.shake_x.map((x, i) => Math.hypot(x, c.shake_y[i]));
+  if (key === "zoom") return c.zoom.map((v) => v - 1);
+  if (key === "slow") return c.speed.map((v) => 1 - v);
+  if (key === "rotation") return c.rotation.map(Math.abs);
+  return c[key] || [];
+}
+
+function drawQuick() {
+  const cv = $("qGraph"), dpr = devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr; cv.height = 200 * dpr;
+  const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!L.curves || !L.schema) return;
+  const q = quick(), c = L.curves.fine, kill = L.curves.curves.impact_t;
+  const total = L.curves.frames / L.curves.fps;
+  const beats = q.id === "beat_pulse";                     // beats are spread over the whole shot
+  const t0 = beats ? 0 : Math.max(0, kill - 0.4);
+  const t1 = beats ? total : Math.min(total, kill + Math.max(0.8, q.duration ? 1.5 * $("qDur").value / 1000 + 0.2 : 0.8));
+  const padL = 40 * dpr, padR = 12 * dpr, padT = 22 * dpr, padB = 24 * dpr;
+  const x = (t) => padL + (t - t0) / (t1 - t0) * (W - padL - padR);
+  const y = (v) => H - padB - Math.max(0, v) * (H - padT - padB);
+  ctx.font = `${11 * dpr}px Segoe UI`;
+  const vals = q.series ? quickSeries(c, q.series).map((v) => Math.max(0, v) / q.full) : [];
+  const shown = vals.filter((_, i) => c.t[i] >= t0 && c.t[i] <= t1);
+  const peak = Math.max(0, ...shown);
+  const top = Math.max(0.1, Math.ceil(peak * 11) / 10);     // the axis follows the curve, in 10 % steps
+  ctx.strokeStyle = "#252b38"; ctx.fillStyle = "#8b93a6"; ctx.lineWidth = dpr;
+  for (let i = 0; i <= 4; i++) {
+    const yy = y(i / 4);
+    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
+    ctx.fillText(Math.round(top * 25 * i) + "%", 4 * dpr, yy + 4 * dpr);
+  }
+  const step = t1 - t0 > 2 ? 0.5 : 0.2;
+  for (let k = Math.ceil((t0 - kill) / step); kill + k * step <= t1; k++) {
+    const ms = Math.round(k * step * 1000);
+    ctx.fillText((ms > 0 ? "+" : "") + ms + " ms", Math.min(x(kill + k * step) - 14 * dpr, W - 52 * dpr), H - 7 * dpr);
+  }
+  if (vals.length) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, 0, W - padL - padR, H); ctx.clip();
+    ctx.beginPath();
+    vals.forEach((v, i) => ctx.lineTo(x(c.t[i]), y(v / top)));
+    ctx.strokeStyle = "#3ba7ff"; ctx.lineWidth = 2.5 * dpr; ctx.lineJoin = "round"; ctx.stroke();
+    ctx.lineTo(x(c.t[vals.length - 1]), y(0)); ctx.lineTo(x(c.t[0]), y(0)); ctx.closePath();
+    ctx.fillStyle = "#3ba7ff26"; ctx.fill();
+    ctx.restore();
+  }
+  ctx.strokeStyle = ctx.fillStyle = "#ff3b5c"; ctx.lineWidth = 1.5 * dpr;
+  ctx.setLineDash([6 * dpr, 5 * dpr]);
+  ctx.beginPath(); ctx.moveTo(x(kill), padT - 6 * dpr); ctx.lineTo(x(kill), H - padB); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillText("Kill", x(kill) + 5 * dpr, padT);
+  const hit = (L.curves.curves.hits || []).slice(-1)[0];
+  const perKill = ["shake", "zoom", "flash", "rotation", "bloom", "chromatic"].includes(q.id);
+  const on = !!getPath(L.cur, q.toggle);
+  $("qNote").textContent = !on ? "This effect is off."
+    : !q.series ? "Motion blur follows the movement in the picture, so it has no curve of its own."
+      : perKill && hit && !(q.id in hit.fired)
+        ? `This kill (strength ${hit.intensity.toFixed(2)}) does not trigger the effect. Lower "Only on kills stronger than" in its card, or raise the music energy.`
+        : "Computed by the render engine for the selected kill: kill strength scales the curve, so it can end up above or below the slider.";
+}
+
+async function copyQuick() {
+  const q = quick(), out = { effects: { [q.id]: L.cur.effects[q.id] } };
+  if (q.id === "speed_ramp") out.speed = L.cur.speed;
+  const text = JSON.stringify(out, null, 2);
+  let ok = true;
+  try { await navigator.clipboard.writeText(text); } catch {
+    const ta = el("textarea", {});
+    ta.value = text;
+    document.body.append(ta); ta.select();
+    ok = document.execCommand("copy");
+    ta.remove();
+  }
+  $("qCopyMsg").textContent = ok ? `${q.label} settings copied (preset JSON).` : "The browser blocked copying.";
 }
 
 function changed(path, value) {
   setPath(L.cur, path, value);
   store.set("lab_cur_" + $("labBase").value, L.cur);
+  syncQuick();
   refresh();
 }
 
 // ----------------------------------------------------------------------------- curves
 
-function request(extra = {}) {
+function request(extra = {}, solo = false) {
   const kill = $("labKill").value;
+  let { speed, effects } = L.cur;
+  if (solo) {                     // quick editor: render one effect, everything else off
+    const id = quick().id;
+    effects = clone(effects); speed = clone(speed);
+    for (const q of L.schema.quick) if (q.id !== id && effects[q.id]) effects[q.id].enabled = false;
+    speed.enabled = id === "speed_ramp";
+  }
   return {
     shot_id: $("labShot").value, kill_index: kill === "" ? null : +kill, base: $("labBase").value,
-    overrides: { speed: L.cur.speed, effects: L.cur.effects }, energy: +$("labEnergy").value,
+    overrides: { speed, effects }, energy: +$("labEnergy").value,
     drop: $("labDrop").checked, bpm: parseFloat($("labBpm").value) || 0, game_audio: $("labAudio").checked,
     quality: $("labQuality").value, ...extra,
   };
@@ -183,6 +338,7 @@ function refresh() {
       if (n !== L.req) return;
       L.curves = r;
       drawGraph();
+      drawQuick();
       describeHits(r);
     } catch (e) {
       if (n === L.req) $("labHits").textContent = "Cannot plan this kill: " + e.message;
@@ -288,7 +444,7 @@ async function startRender() {
   $("labJob").classList.remove("hidden");
   $("labStage").textContent = "Starting";
   try {
-    const r = await api("/api/lab/render", request({ compare: true }));
+    const r = await api("/api/lab/render", request({ compare: true }, $("qSolo").checked));
     L.job = r.job_id;
     clearInterval(L.poll);
     L.poll = setInterval(pollJob, 500);
@@ -422,6 +578,16 @@ $("labCancel").onclick = () => L.job && api(`/api/lab/jobs/${L.job}/cancel`, {})
 $("labSave").onclick = () => savePreset(false);
 $("labGraph").onmousemove = (e) => drawGraph(e.offsetX);
 $("labGraph").onmouseleave = () => drawGraph();
-window.addEventListener("resize", () => drawGraph());
+$("qEffect").onchange = () => { store.set("lab_quick", $("qEffect").value); $("qCopyMsg").textContent = ""; syncQuick(); };
+$("qStrength").oninput = () => { setStrength(+$("qStrength").value); quickChanged(); };
+$("qDur").oninput = () => { for (const p of quick().duration.paths) setPath(L.cur, p, $("qDur").value / 1000); quickChanged(); };
+$("qCurve").onchange = () => { for (const p of quick().curve) setPath(L.cur, p, $("qCurve").value); quickChanged(); };
+$("qOn").onchange = () => {
+  if (quick().id === "speed_ramp") setPath(L.cur, ["speed", "enabled"], $("qOn").checked);
+  setPath(L.cur, quick().toggle, $("qOn").checked);
+  quickChanged();
+};
+$("qCopy").onclick = copyQuick;
+window.addEventListener("resize", () => { drawGraph(); drawQuick(); });
 wireCompare();
 })();

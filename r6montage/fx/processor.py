@@ -24,6 +24,10 @@ from . import director as director_mod
 from . import timemap as timemap_mod
 
 AUDIO_SR = 48000
+# Slow motion: share of the picture whose motion may be unreliable before a pair of source frames is
+# shown as it is (whip pans, hard recoil, scene changes) instead of being interpolated. Set on 260 real
+# frame pairs around kills: below it the result is clean, above ~0.3 the weapon starts to tear.
+MAX_UNRELIABLE = 0.28
 
 
 def _cv2():
@@ -53,9 +57,9 @@ class SegmentPlan:
     def frame_times(self) -> np.ndarray:
         return np.arange(self.frames) / self.fps
 
-    def curves(self) -> dict:
-        """Per-frame curves for the Effect Lab graph and for tests."""
-        t = self.frame_times()
+    def curves(self, oversample: int = 1) -> dict:
+        """Per-frame curves for the Effect Lab graph and for tests (oversample: points per frame)."""
+        t = np.arange(self.frames * oversample) / (self.fps * oversample)
         cam = self.director.camera(t)
         light = self.director.light(t)
         return {"t": t.round(4).tolist(), "speed": self.tm.speed(t).round(4).tolist(),
@@ -63,6 +67,16 @@ class SegmentPlan:
                 "rotation": cam.rot.round(4).tolist(), "shake_x": cam.tx.round(3).tolist(),
                 "shake_y": cam.ty.round(3).tolist(), **{k: v.round(4).tolist() for k, v in light.items()},
                 "hits": self.director.summary(), "impact_t": round(self.tm.t_impact, 4)}
+
+
+def _cuts(seg, fps: int) -> list[tuple[float, str, str, float]]:
+    """(local time of the cut's middle, side, type, overlap seconds) for the shot's styled transitions."""
+    out = []
+    for side, tr in (("in", getattr(seg, "transition_in", None)), ("out", getattr(seg, "transition_out", None))):
+        n = (tr or {}).get("frames", 0)
+        if n > 1 and tr["type"] != "cut":
+            out.append(((n / 2 if side == "in" else seg.frames - n / 2) / fps, side, tr["type"], n / fps))
+    return out
 
 
 def plan_segment(seg, effects: dict, speed: dict, *, fps: int, src_w: int, src_h: int, src_fps: float = 30.0,
@@ -73,14 +87,18 @@ def plan_segment(seg, effects: dict, speed: dict, *, fps: int, src_w: int, src_h
     s_imp = kill_times[-1] if kill_times else seg.pieces[0].src_start
     ramp_on = effects.get("speed_ramp", {}).get("enabled", True) and speed.get("enabled", True)
     sequence = bool(seg.shot.get("sequence"))
-    ease_s = speed.get("ease_s", 0.22)
+    ease_s = speed.get("decel_s", speed.get("ease_s", 0.22))      # into slow motion
+    accel_s = speed.get("accel_s", speed.get("ease_s", 0.22))     # out of it
+    if speed.get("ease_s") == 0:
+        ease_s = accel_s = 0                                      # audio-only plans: exact speed steps
     if sequence:
         # Smart Sequence downtime ramps belong to the editing mode, not to the visual preset:
         # always eased, a little longer than a kill ramp so 1x -> 4x -> 1x reads as one motion.
-        ramp_on, ease_s = True, max(ease_s, 0.35)
+        ramp_on, ease_s, accel_s = True, max(ease_s, 0.35), max(accel_s, 0.35)
     tm = timemap_mod.build(seg.pieces, fps=fps, clip_duration=seg.clip_duration, t_impact=t_imp, s_impact=s_imp,
-                           ease=speed.get("ease", "sine"), ease_s=ease_s, smooth=ramp_on,
-                           src_fps=src_fps)
+                           ease=speed.get("decel_ease", speed.get("ease", "sine")), ease_s=ease_s,
+                           accel_ease=speed.get("accel_ease", speed.get("ease", "sine")), accel_s=accel_s,
+                           smooth=ramp_on, src_fps=src_fps)
     # Explicit freezes at the kill (not the holds used to pad missing footage).
     # Padding holds (missing footage) are never styled; only freezes the preset asked for.
     fz = effects.get("freeze", {})
@@ -106,7 +124,8 @@ def plan_segment(seg, effects: dict, speed: dict, *, fps: int, src_w: int, src_h
         events = [dict(e) for e in metas.values()]
     dur = frames / fps
     director = director_mod.ShotDirector(events, effects, duration=dur, fps=fps, src_w=src_w, src_h=src_h,
-                                         beats=beats, beat_energy=beat_energy, freezes=freezes)
+                                         beats=beats, beat_energy=beat_energy, freezes=freezes,
+                                         cuts=_cuts(seg, fps))
     t = np.arange(frames) / fps
     src = tm.source_time(np.concatenate([t - 0.5 / fps, t + 0.5 / fps]))
     s0 = max(float(src.min()) - 2.0 / src_fps, 0.0)
@@ -192,18 +211,18 @@ def _is_identity(zoom, rot, tx, ty) -> bool:
     return abs(zoom - 1) < 1e-6 and abs(rot) < 1e-6 and abs(tx) < 1e-3 and abs(ty) < 1e-3
 
 
-def _exposure_lut(stops: float, desat: float = 0.0) -> np.ndarray:
-    """Exposure in (approximately) linear light with a soft shoulder: blacks stay black,
-    highlights roll off instead of clipping flat."""
-    x = np.arange(256) / 255.0
-    lin = x ** 2.2 * (2.0 ** stops)
-    knee = 0.75
-    y = np.where(lin <= knee, lin, knee + (1 - knee) * (1 - np.exp(-(lin - knee) / (1 - knee))))
+def _exposure_lut(stops: float) -> np.ndarray:
+    """Exposure in (approximately) linear light. Shadows and mid-tones get the full gain, which fades
+    out towards white: black stays black, white stays white, and highlights keep their detail
+    instead of clipping to a flat patch."""
+    lin = (np.arange(256) / 255.0) ** 2.2
+    gain = 2.0 ** stops
+    y = lin * gain / (1 + (gain - 1) * lin)
     return np.clip(np.round(y ** (1 / 2.2) * 255), 0, 255).astype(np.uint8)
 
 
 class FrameRenderer:
-    def __init__(self, plan: SegmentPlan, src_w: int, src_h: int, bloom_threshold: float = 0.72):
+    def __init__(self, plan: SegmentPlan, src_w: int, src_h: int, bloom_threshold: float = 0.55):
         self.p, self.w, self.h = plan, src_w, src_h
         self.cv2 = _cv2()
         self.bloom_thr = int(bloom_threshold * 255)
@@ -213,8 +232,9 @@ class FrameRenderer:
         self.speed = plan.tm.speed(t)
         self._luts: dict[float, np.ndarray] = {}
         self._flow_cache = None
+        self._pair_cache = None
+        self._still: dict[int, np.ndarray] = {}
         self._dis = None
-        self._grid = None
         self.last_span = 0.0
 
     def samples(self, n: int) -> list[tuple[float, float, tuple]]:
@@ -244,17 +264,132 @@ class FrameRenderer:
         cam = p.director.camera(taus)
         return [(1.0 / k, float(src[j]), (cam.zoom[j], cam.rot[j], cam.tx[j], cam.ty[j])) for j in range(k)]
 
-    def source_frame(self, src: FrameSource, s: float, single: bool, slow: bool = False) -> np.ndarray:
-        """Source image at source time s. Frames are only blended (never invented) and only in
-        'blend' slow-motion mode; otherwise the real frame covering s is used."""
+    def source_frame(self, src: FrameSource, s: float) -> np.ndarray:
+        """The real source frame on screen at source time s."""
+        return src.get(int(np.floor((s - self.p.s0) * self.p.src_fps + 1e-6)))
+
+    def slow_frame(self, src: FrameSource, s: float, speed: float) -> np.ndarray:
+        """Picture between two source frames, for slow motion.
+
+        flow: the neighbours are moved along their measured motion and meet in the middle, so there is
+        one sharp image instead of two ghosts. blend: plain cross-fade. A hold (freeze) and pairs whose
+        motion cannot be measured reliably show a real frame instead."""
+        cv2 = self.cv2
         x = (s - self.p.s0) * self.p.src_fps
-        if single and slow and self.p.slowmo_mode == "blend":
-            i = int(np.floor(x))
-            frac = x - i
-            if 0.12 < frac < 0.88:
-                return self.cv2.addWeighted(src.get(i), 1 - frac, src.get(i + 1), frac, 0)
-            return src.get(i if frac <= 0.12 else i + 1)
-        return src.get(int(np.floor(x + 1e-6)))
+        i = int(np.floor(x + 1e-6))
+        frac = x - i
+        if speed < 0.02 or frac < 0.06 or frac > 0.94:
+            return src.get(int(np.floor(x + 0.5)))
+        f0, f1 = src.get(i), src.get(i + 1)
+        if self.p.slowmo_mode == "blend":
+            return cv2.addWeighted(f0, 1 - frac, f1, frac, 0)
+        f01, f10, hud, ok = self._pair(src, i)
+        near = f0 if frac < 0.5 else f1
+        if not ok:
+            return near
+        size, q = (self.w, self.h), (self.w // 4, self.h // 4)
+        (w0, h0), (w1, h1) = self._meet(f0, f1, f01, f10, frac, size, hud)
+        # Where the two moved images agree, mix them; where they do not (something was uncovered, a
+        # muzzle flash), use the nearer one alone. Computed small: it only has to be smooth.
+        agree = self._agreement(cv2.resize(w0, q, interpolation=cv2.INTER_AREA),
+                                cv2.resize(w1, q, interpolation=cv2.INTER_AREA))
+        mix = cv2.resize(agree * frac + (1 - agree) * (0.0 if frac < 0.5 else 1.0), size)
+        # HUD text must not be dragged along by the world: where one side would show a displaced
+        # piece of it, take the other side.
+        mix = np.clip(mix + h0 - h1, 0, 1)
+        out = cv2.blendLinear(w0, w1, 1 - mix, mix)
+        return cv2.blendLinear(near, out, hud, 1 - hud)          # the HUD itself stays where it is
+
+    def _meet(self, f0, f1, f01, f10, t: float, size, hud=None):
+        """f0 and f1 both moved to the moment t between them (flows in pixels, at any resolution).
+        With a HUD mask: pairs of (image, how much of each pixel came from the HUD)."""
+        cv2 = self.cv2
+        w, h = size
+        k = w / f01.shape[1]
+        gx, gy = self._coords(w, h)
+        out = []
+        for img, flow in ((f0, (t * t * f10 - (1 - t) * t * f01)), (f1, ((1 - t) ** 2 * f01 - t * (1 - t) * f10))):
+            fl = cv2.resize(flow.astype(np.float32), size, interpolation=cv2.INTER_LINEAR) if k != 1 else flow
+            mx, my = cv2.scaleAdd(fl[..., 0], k, gx), cv2.scaleAdd(fl[..., 1], k, gy)
+            warped = cv2.remap(img, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            out.append(warped if hud is None else
+                       (warped, cv2.remap(hud, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)))
+        return out
+
+    def _agreement(self, a, b) -> np.ndarray:
+        cv2 = self.cv2
+        d = cv2.absdiff(a, b).max(axis=2).astype(np.float32)
+        return np.clip((40 - cv2.GaussianBlur(d, (0, 0), 1.5)) / 25, 0, 1)
+
+    def _still_edges(self, src: FrameSource, i: int) -> np.ndarray:
+        """Half-size mask of detail that stays put between frames i and i+1: text and icons of the HUD
+        (and, when nothing moves, everything - which is equally right to leave alone)."""
+        if i not in self._still:
+            cv2, half = self.cv2, (self.w // 2, self.h // 2)
+            c0, c1 = (cv2.resize(src.get(max(j, 0)), half, interpolation=cv2.INTER_AREA) for j in (i, i + 1))
+            g0, g1 = (cv2.cvtColor(c, cv2.COLOR_BGR2GRAY) for c in (c0, c1))
+            kernel = np.ones((3, 3), np.uint8)
+            edge = (cv2.morphologyEx(g0, cv2.MORPH_GRADIENT, kernel) > 36).astype(np.float32)
+            # White lettering stays white even where the picture shines through its soft edges.
+            still = edge * ((cv2.absdiff(g0, g1) < 8) | ((g0 > 190) & (g1 > 190)))
+            # Textures sliding past line up by chance here and there; in the HUD most edges are still.
+            box = (11, 11)
+            share = cv2.blur(still, box) / (cv2.blur(edge, box) + 0.02)
+            self._still[i] = ((still > 0) & (share > 0.5)).astype(np.uint8)
+            for k in [k for k in self._still if k < i - 3]:
+                del self._still[k]
+        return self._still[i]
+
+    def _pair(self, src: FrameSource, i: int):
+        """Motion between source frames i and i+1 in both directions, the HUD mask, and whether the
+        motion is trustworthy. One decision per pair, so slow motion never flickers inside it."""
+        if self._pair_cache and self._pair_cache[0] == i:
+            return self._pair_cache[1]
+        cv2 = self.cv2
+        q = (self.w // 4, self.h // 4)
+        # HUD: still in this pair, plus neighbouring digits that are still before and after it (an ammo
+        # counter ticking over must not be morphed).
+        now = self._still_edges(src, i)
+        grow = lambda m, r: cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
+        near = grow(now, 24)
+        hud = now | (near & (self._still_edges(src, i - 1) | self._still_edges(src, i + 1)))
+        # Letters and icons in a row belong to one panel: fill the row, not just the letters.
+        hud = cv2.morphologyEx(cv2.morphologyEx(hud, cv2.MORPH_CLOSE, np.ones((9, 45), np.uint8)),
+                               cv2.MORPH_CLOSE, np.ones((15, 5), np.uint8))
+        # Banners that animate in ("WON ROUND 3") are pure white and not still; morphing would make the
+        # letters wobble, so they also come from a real frame.
+        half = (self.w // 2, self.h // 2)
+        for j in (i, i + 1):
+            white = cv2.resize(src.get(j), half, interpolation=cv2.INTER_AREA).min(axis=2) > 222
+            hud |= white.astype(np.uint8)
+        hud = grow(hud, 4)
+        s0, s1 = (cv2.resize(src.get(j), q, interpolation=cv2.INTER_AREA) for j in (i, i + 1))
+        g0, g1 = (cv2.cvtColor(x, cv2.COLOR_BGR2GRAY) for x in (s0, s1))
+        dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+        # The still HUD also pulls the measured motion around it towards zero: fill it in from outside.
+        free = 1 - cv2.resize(grow(hud, 4), q, interpolation=cv2.INTER_AREA).astype(np.float32)
+        cover = cv2.GaussianBlur(free, (0, 0), 12) + 1e-3
+
+        def flow(a, b):
+            f = dis.calc(a, b, None)
+            around = cv2.GaussianBlur(f * free[..., None], (0, 0), 12) / cover[..., None]
+            return f * free[..., None] + around * (1 - free[..., None])
+
+        f01, f10 = flow(g0, g1), flow(g1, g0)
+        # Motion measured forwards and backwards must cancel out; where it does not, it is a guess.
+        gx, gy = self._coords(*q)
+        back = cv2.remap(f10, gx + f01[..., 0], gy + f01[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        bad = max(float((np.abs(back + f01).max(axis=2) > 3).mean()),
+                  1 - float(self._agreement(*self._meet(s0, s1, f01, f10, 0.5, q)).mean()))
+        hud = cv2.GaussianBlur(cv2.resize(hud.astype(np.float32), (self.w, self.h)), (0, 0), 1.2)
+        self._pair_cache = (i, (f01, f10, hud, bad < MAX_UNRELIABLE))
+        return self._pair_cache[1]
+
+    def _coords(self, w: int, h: int):
+        self._grids = getattr(self, "_grids", {})
+        if (w, h) not in self._grids:
+            self._grids[w, h] = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        return self._grids[w, h]
 
     def _flow(self, i: int, f0: np.ndarray, f1: np.ndarray) -> np.ndarray:
         """Dense motion (source pixels per source frame) from frame i to i+1, measured at quarter
@@ -284,10 +419,7 @@ class FrameRenderer:
         taps = int(np.clip(np.ceil(mag / 2.0), 1, self.p.max_samples))
         if taps <= 1:
             return f0
-        if self._grid is None:
-            gx, gy = np.meshgrid(np.arange(self.w, dtype=np.float32), np.arange(self.h, dtype=np.float32))
-            self._grid = (gx, gy)
-        gx, gy = self._grid
+        gx, gy = self._coords(self.w, self.h)
         acc = np.zeros((self.h, self.w, 3), np.float32)
         for tau in (np.arange(taps) + 0.5) / taps - 0.5:
             k = np.float32(-tau * span)
@@ -310,18 +442,24 @@ class FrameRenderer:
                 groups[-1] = (groups[-1][0] + wgt, groups[-1][1], groups[-1][2])
             else:
                 groups.append((wgt, [(wgt, s)], cam))
+        # Slow motion: one in-between picture per output frame; only the camera moves inside the shutter.
+        slow = None
+        if self.speed[n] < 0.95 and self.p.slowmo_mode != "nearest":
+            slow = self.slow_frame(src, float(self.p.tm.source_time(n / self.p.fps)), float(self.speed[n]))
         for gw, members, cam in groups:
             span = getattr(self, "last_span", 0.0)
-            if self.p.blur_mode == "flow" and self.p.shutter > 0 and span > 1.15:
+            if slow is not None:
+                img = slow
+            elif self.p.blur_mode == "flow" and self.p.shutter > 0 and span > 1.15:
                 # Each camera group covers gw of the shutter: blur content over that share only,
                 # so content motion is integrated exactly once across the whole shutter.
                 img = self.flow_blurred(src, float(np.mean([m[1] for m in members])), span * gw)
             elif len(members) == 1:
-                img = self.source_frame(src, members[0][1], single, slow=self.speed[n] < 0.95)
+                img = self.source_frame(src, members[0][1])
             else:
                 f = np.zeros((self.h, self.w, 3), np.float32)
                 for wgt, s in members:
-                    f = cv2.scaleAdd(self.source_frame(src, s, False).astype(np.float32), wgt / gw, f)
+                    f = cv2.scaleAdd(self.source_frame(src, s).astype(np.float32), wgt / gw, f)
                 img = f
             zoom, rot, tx, ty = cam
             if not _is_identity(zoom, rot, tx, ty):
@@ -358,11 +496,17 @@ class FrameRenderer:
             img = cv2.merge([b, g, r])
         bloom = float(self.light["bloom"][n])
         if bloom > 0.01:
-            small = cv2.resize(img, (self.w // 4, self.h // 4), interpolation=cv2.INTER_AREA)
-            hi = cv2.subtract(small, (self.bloom_thr,) * 3 + (0,))
-            hi = cv2.GaussianBlur(hi, (0, 0), 7)
-            hi = cv2.resize(hi, (self.w, self.h), interpolation=cv2.INTER_LINEAR)
-            img = cv2.addWeighted(img, 1.0, hi, min(bloom * 1.6, 2.5), 0)
+            # Only highlights glow (soft knee on brightness, colour kept): a tight halo plus a wide one.
+            # Screened over the picture, so it lights the surroundings but can never clip.
+            small = cv2.resize(img, (self.w // 4, self.h // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
+            knee = np.clip((small.max(axis=2) - self.bloom_thr) / (255 - self.bloom_thr), 0, 1)
+            small *= (knee * knee * (3 - 2 * knee))[..., None]
+            wide = cv2.resize(small, (self.w // 16, self.h // 16), interpolation=cv2.INTER_AREA)
+            wide = cv2.resize(cv2.GaussianBlur(wide, (0, 0), 5), (self.w // 4, self.h // 4))
+            hi = cv2.addWeighted(cv2.GaussianBlur(small, (0, 0), 3), 0.9 * bloom, wide, 1.2 * bloom, 0)
+            hi = cv2.resize(np.minimum(hi, 230).astype(np.uint8), (self.w, self.h), interpolation=cv2.INTER_LINEAR)
+            img = cv2.subtract(cv2.add(img, hi, dtype=cv2.CV_16U), cv2.multiply(img, hi, scale=1 / 255, dtype=cv2.CV_16U),
+                               dtype=cv2.CV_8U)
         stops = float(self.light["exposure"][n])
         desat = float(self.light["desat"][n])
         if abs(stops) > 0.01:

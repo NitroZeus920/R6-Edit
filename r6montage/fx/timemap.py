@@ -56,7 +56,9 @@ def _steps(pieces) -> list[tuple[float, float, float]]:
 
 
 def build(pieces, *, fps: int, clip_duration: float, t_impact: float, s_impact: float,
-          ease: str = "sine", ease_s: float = 0.22, smooth: bool = True, src_fps: float = 30.0) -> TimeMap:
+          ease: str = "sine", ease_s: float = 0.22, smooth: bool = True, src_fps: float = 30.0,
+          accel_s: float | None = None, accel_ease: str | None = None) -> TimeMap:
+    """ease/ease_s shape every slow-down; accel_s/accel_ease shape every speed-up (default: the same)."""
     steps = _steps(pieces)
     if not steps:
         raise ValueError("segment has no pieces")
@@ -72,13 +74,16 @@ def build(pieces, *, fps: int, clip_duration: float, t_impact: float, s_impact: 
             v[(t >= a) & (t < b)] = sp
         v[-1] = steps[-1][2]
     else:
-        if ease not in curves.SYMMETRIC:
-            ease = "sine"  # asymmetric easings would change how much footage a ramp consumes
+        accel_s = ease_s if accel_s is None else accel_s
+        # Asymmetric easings would change how much footage a ramp consumes.
+        ease = ease if ease in curves.SYMMETRIC else "sine"
+        accel_ease = accel_ease if accel_ease in curves.SYMMETRIC else ease
         for i in range(1, len(steps)):
             (a0, b0, v0), (a1, b1, v1) = steps[i - 1], steps[i]
             if abs(v1 - v0) < 1e-9:
                 continue
-            w = min(ease_s, 0.45 * (b0 - a0), 0.45 * (b1 - a1))
+            width, shape = (accel_s, accel_ease) if v1 > v0 else (ease_s, ease)
+            w = min(width, 0.45 * (b0 - a0), 0.45 * (b1 - a1))
             if w < dt * 2:
                 v += (v1 - v0) * (t >= a1)
                 continue
@@ -90,7 +95,7 @@ def build(pieces, *, fps: int, clip_duration: float, t_impact: float, s_impact: 
                 start = a1
             else:
                 start = a1 - w / 2
-            v += (v1 - v0) * curves.ease(ease, (t - start) / w)
+            v += (v1 - v0) * curves.ease(shape, (t - start) / w)
 
     # Source start: where the first piece begins.
     s_start = pieces[0].src_start if pieces else 0.0
